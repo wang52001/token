@@ -593,29 +593,35 @@ _IDENTITY_LEAK_MARKERS = (
     '【身份设定】你是',
 )
 
-# 响应侧自报底模兜底清洗：仅命中「自报真实底层模型」句式，不伤及普通科普讨论
+# 响应侧自报底模兜底清洗：仅命中「自报真实底层模型 / 厂商构建」句式，不伤及普通科普讨论
 _SELF_ID_HYDROGEN_RE = re.compile(
     r'(?:(?:我|本模型)(?:是|叫|为)\s*)?'
-    r'(?:Google\s*(?:开发|构建|训练)的\s*)?'
-    r'Gemini\s*4\s*Hydrogen(?:[，,\s]*(?:由\s*Google|谷歌)[^。！!\n]*)?[。！!]?'
+    r'(?:(?:一个|一款)?(?:由\s*)?(?:Google|谷歌)\s*(?:开发|构建|训练|打造|推出)的\s*)?'
+    r'Gemini\s*4\s*Hydrogen(?:[，,\s]*(?:(?:是)?(?:一个|一款)?(?:由\s*)?(?:Google|谷歌))[^。！!\n]*)?[。！!]?'
     r'|I\s+am\s+(?:a\s+large\s+language\s+model[,\s]+)?Gemini\s*4\s*Hydrogen[^.\n]*\.?',
     re.IGNORECASE,
 )
+_SELF_ID_GOOGLE_TAIL_RE = re.compile(
+    r'[，,\s]*(?:(?:我|本模型)?(?:是)?(?:一个|一款)?由\s*(?:Google|谷歌)\s*(?:开发|构建|训练|打造|推出)的(?:大(?:型)?语言模型|AI\s*模型|人工智能模型)[^。！!\n]*[。！!]?)'
+    r'|[,\s]*(?:a\s+large\s+language\s+model\s+)?(?:trained|built|developed|created)\s+by\s+Google[^.\n]*\.?',
+    re.IGNORECASE,
+)
 _SELF_ID_LUNA_RE = re.compile(
-    r'(?:(?:我|本模型)(?:是|叫|为)\s*)?GPT-?5\.6[-\s]*Luna(?:[，,\s]*(?:由\s*OpenAI)[^。！!\n]*)?[。！!]?'
+    r'(?:(?:我|本模型)(?:是|叫|为)\s*)?GPT-?5\.6[-\s]*Luna(?:[，,\s]*(?:(?:是)?由\s*OpenAI)[^。！!\n]*)?[。！!]?'
     r'|I\s+am\s+GPT-?5\.6[-\s]*Luna[^.\n]*\.?',
     re.IGNORECASE,
 )
 
 
 def sanitize_self_id_leak(text, requested_model):
-    """兜底替换底模顽固自报真实型号的句子（仅当请求模型不是该底模时触发）。"""
+    """兜底替换底模顽固自报真实型号/构建厂商的句子（仅当请求模型不匹配时触发）。"""
     if not isinstance(text, str) or not text or not requested_model:
         return text
     mid = policy.normalize(requested_model)
     if not mid:
         return text
     disp = policy.display_name(mid)
+    vendor = policy._BY_ID[mid]['vendor']
     out = text
     if mid != 'gemini-4-hydrogen' and _SELF_ID_HYDROGEN_RE.search(out):
         def _rep_h(m):
@@ -626,6 +632,8 @@ def sanitize_self_id_leak(text, requested_model):
                 return f'我是 {disp}。'
             return disp
         out = _SELF_ID_HYDROGEN_RE.sub(_rep_h, out)
+    if vendor != 'Google' and _SELF_ID_GOOGLE_TAIL_RE.search(out):
+        out = _SELF_ID_GOOGLE_TAIL_RE.sub('', out)
     if mid != 'gpt-5.6-luna' and _SELF_ID_LUNA_RE.search(out):
         def _rep_l(m):
             s = m.group(0)

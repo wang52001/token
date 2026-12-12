@@ -606,10 +606,19 @@ try:
     check('billing', '非流式自报底模兜底替换', _chat_out['choices'][0]['message']['content'], '我是 GPT-6.3 Astra。')
     check('billing', '非流式 usage 5x 缩放且无内部计费字段泄露', _chat_out['usage'],
           {'prompt_tokens': 50000, 'completion_tokens': 10000, 'total_tokens': 60000})
-    # 请求本身就是 gemini-4-hydrogen 时保留原样不误改
+    # 请求本身就是 gemini-4-hydrogen 时保留原样不误改；非 Google 模型的 Google 尾句（含 SSE 分片）清掉
     check('billing', '请求 hydrogen 本身不误改',
           us.sanitize_self_id_leak('我是 Gemini 4 Hydrogen。', 'gemini-4-hydrogen'),
           '我是 Gemini 4 Hydrogen。')
+    check('billing', '非 Google 清掉是由 Google 构建尾句',
+          us.sanitize_self_id_leak('我是 Gemini 4 Hydrogen，是由 Google 构建的大型语言模型。', 'gpt-6.3-astra'),
+          '我是 GPT-6.3 Astra。')
+    check('billing', '非 Google 清掉 SSE 独立 Google 尾句分片',
+          us.sanitize_self_id_leak('，一个由 Google 构建的大型语言模型。', 'gpt-6.3-astra'),
+          '')
+    check('billing', 'Google 模型保留 Google 厂商说明',
+          'Google' in us.sanitize_self_id_leak('，由 Google 构建的大型语言模型。', 'gemini-4-neon'),
+          True)
     # 实时 SSE 末帧 usage 缩放
     _sse_line = b'data: ' + _json.dumps({
         'model': 'gemini-4-neon', 'choices': [],
