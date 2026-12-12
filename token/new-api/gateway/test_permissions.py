@@ -290,6 +290,11 @@ check('scrub', 'tool_call 已剥', '<tool_call>' not in _tc and 'curl.exe' not i
 check('scrub', '假装抓取改提示', '贴出来' in _tc or '有效说明' in _tc or '网页' in _tc, True)
 _pretend = us.scrub_tool_markup('我再抓一次这个链接，看看返回的内容。', aggressive=True)
 check('scrub', '纯空话改提示', '贴出来' in _pretend or '有效说明' in _pretend, True)
+# 正常短回答不得被兜底文案替换（regression：aggressive 误伤 <12 字回答）
+check('scrub', '短回答不换兜底', us.scrub_tool_markup('1+1等于2。', aggressive=True), '1+1等于2。')
+check('scrub', '问候短回答保留',
+      us.scrub_tool_markup('你好！有什么我可以帮你的吗？', aggressive=True),
+      '你好！有什么我可以帮你的吗？')
 _wa = '已根据链接抓取到以下内容：\n\n来源：https://example.com\nHello'
 _pretend2 = us.scrub_tool_markup('我再抓一次这个链接，看看返回的内容。',
                                  aggressive=True, web_answer=_wa)
