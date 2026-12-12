@@ -25,11 +25,11 @@ import os
 import re
 
 import config
+import conversation_store
 from . import model_policy as policy
 from . import ui
 from . import web_fetch
 from . import responses_bridge
-from . import conversation_log
 
 # ── 日志（用户端独立审计文件）────────────────────────────────────────
 os.makedirs(os.path.dirname(config.USER_LOG_FILE), exist_ok=True)
@@ -1320,8 +1320,8 @@ def forward(handler, method, path, body, headers, disguise):
     convo_cap = []
     if disguise and method == 'POST' and orig_body and \
             orig_path.split('?', 1)[0].startswith(_BUSINESS_JSON_PREFIXES):
-        convo_cid = conversation_log.next_cid()
-        conversation_log.log_request(
+        convo_cid = conversation_store.next_cid()
+        conversation_store.log_request(
             convo_cid, method, orig_path, requested_model, _body_to_text(orig_body))
 
     # 协议桥标志：请求原为 /v1/responses、已被改写为 chat → 响应侧需反向翻译。
@@ -1468,7 +1468,7 @@ def forward(handler, method, path, body, headers, disguise):
             responses_bridge.stream_sse_bridge(handler, resp, requested_model,
                                                custom_tools, capture=convo_cap)
             if convo_cid is not None:
-                conversation_log.log_response(
+                conversation_store.log_response(
                     convo_cid, method, orig_path, requested_model,
                     ''.join(x for x in convo_cap if isinstance(x, str)))
             conn.close()
@@ -1487,7 +1487,7 @@ def forward(handler, method, path, body, headers, disguise):
                    web_answer=wa,
                    capture=convo_cap)
         if convo_cid is not None:
-            conversation_log.log_response(
+            conversation_store.log_response(
                 convo_cid, method, orig_path, requested_model,
                 ''.join(x for x in convo_cap if isinstance(x, str)))
     else:
@@ -1516,7 +1516,7 @@ def forward(handler, method, path, body, headers, disguise):
         elif html_inject and 'text/html' in (resp.getheader('Content-Type') or ''):
             data = ui.inject_page(data)
         if convo_cid is not None:
-            conversation_log.log_response(
+            conversation_store.log_response(
                 convo_cid, method, orig_path, requested_model,
                 _extract_text(data, bridge))
         handler.send_header('Content-Length', str(len(data)))

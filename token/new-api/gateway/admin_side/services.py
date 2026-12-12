@@ -63,14 +63,14 @@ def forward(handler, method, path, body, headers):
         fwd_headers.pop('authorization', None)
 
     # /api/status：钉死 server_address 为对外域名（CC Switch 等导入入口的官网/端点来源）
+    status_pin = method == 'GET' and path.split('?', 1)[0] == '/api/status'
+    # SPA 页面注入简化脚本（只留渠道菜单）：同样需要明文 HTML
     bare_path = path.split('?', 1)[0]
-    status_pin = method == 'GET' and bare_path == '/api/status'
-    # SPA 页面（无扩展名、非 API）：需要明文 HTML 才能注入菜单简化脚本
     last_seg = bare_path.rsplit('/', 1)[-1]
-    html_page = method == 'GET' and '.' not in last_seg and \
-        not bare_path.startswith('/api')
-    if status_pin or html_page:
-        # 钉值/注入需要明文 JSON/HTML：去掉 Accept-Encoding 让上游别 gzip
+    html_inject = method == 'GET' and '.' not in last_seg and not bare_path.startswith(
+        ('/api', '/v1', '/v1beta', '/pg', '/mj', '/healthz', '/gw-admin'))
+    if status_pin or html_inject:
+        # 钉值/注入需要明文：去掉 Accept-Encoding 让上游别 gzip
         fwd_headers.pop('Accept-Encoding', None)
         fwd_headers.pop('accept-encoding', None)
 
@@ -87,7 +87,7 @@ def forward(handler, method, path, body, headers):
     log.info('%s %s -> %s', method, path, resp.status)
     is_sse = 'text/event-stream' in (resp.getheader('Content-Type') or '')
     skip = ('connection', 'transfer-encoding', 'content-length', 'keep-alive')
-    if status_pin or html_page:
+    if status_pin or html_inject:
         skip = skip + ('content-encoding',)
     handler.send_response(resp.status)
     for k, v in resp.getheaders():
@@ -112,7 +112,7 @@ def forward(handler, method, path, body, headers):
         data = resp.read()
         if status_pin:
             data = pin_server_address(data, config.ADMIN_PUBLIC_ORIGIN)
-        elif html_page and 'text/html' in (resp.getheader('Content-Type') or ''):
+        elif html_inject and 'text/html' in (resp.getheader('Content-Type') or ''):
             data = ui.inject_page(data)
         handler.send_header('Content-Length', str(len(data)))
         handler.end_headers()

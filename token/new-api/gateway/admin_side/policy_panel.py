@@ -9,8 +9,10 @@ new-api 的 GET /api/user/self，必须验证 role >= 10（管理员）后才放
 
 import http.client
 import json
+from urllib.parse import parse_qs, urlparse
 
 import config
+import conversation_store
 import policy_store
 
 GW_ADMIN_PREFIX = '/gw-admin/'
@@ -165,6 +167,7 @@ _CONSOLE_HTML = r"""<!doctype html>
     </div>
     <div class="row" style="margin:0">
       <a class="btn sec" href="/console/channel" style="text-decoration:none">← 返回渠道管理</a>
+      <a class="btn sec" href="/gw-admin/conversations" style="text-decoration:none">对话记录</a>
       <button class="btn" id="btnReload">刷新</button>
       <button class="btn ok" id="btnSave">保存并立即生效</button>
       <button class="btn" id="btnSyncRatios" style="background:var(--warn);color:#291500">同步真实倍率到 new-api</button>
@@ -427,6 +430,27 @@ def handle(handler, method, path, body, headers):
     if bare == '/gw-admin/console' and method in ('GET', 'HEAD'):
         _send(handler, 200, 'text/html; charset=utf-8',
               b'' if method == 'HEAD' else _CONSOLE_HTML)
+        return
+
+    if bare == '/gw-admin/conversations':
+        if method not in ('GET', 'HEAD'):
+            _send_json(handler, 405, {'success': False, 'message': 'Method Not Allowed'})
+            return
+        ok, st, msg = verify_admin(headers)
+        if not ok:
+            _send_json(handler, st, {'success': False, 'message': msg})
+            return
+        q = parse_qs(urlparse(path).query)
+        try:
+            n = int((q.get('n') or ['60'])[0])
+        except Exception:
+            n = 60
+        recs = conversation_store.recent(n)
+        if (q.get('format') or ['html'])[0] == 'json':
+            _send_json(handler, 200, {'success': True, 'data': recs})
+            return
+        html = conversation_store.render_html(recs).encode('utf-8')
+        _send(handler, 200, 'text/html; charset=utf-8', b'' if method == 'HEAD' else html)
         return
 
     if bare == '/gw-admin/policy':

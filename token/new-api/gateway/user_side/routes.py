@@ -13,7 +13,8 @@ GET /api/user/topup 是管理接口→404，POST /api/user/topup 是自助兑换
 """
 
 # ── 1. LLM 业务协议前缀（转发到上游并做请求体身份伪装注入）─────────
-LLM_PREFIXES = ('/v1', '/v1beta', '/pg', '/mj')
+# 已移除未开通的 /mj（Midjourney 绘图）
+LLM_PREFIXES = ('/v1', '/v1beta', '/pg')
 
 # ── 2. 自助 API：精确路径（方法, 路径）──────────────────────────────
 #      来源：new-api v1.0.0-rc.35 router/api-router.go 全量路由逐条分级
@@ -82,34 +83,17 @@ API_USER_ACTIONS = {
     ('POST', 'passkey/register/finish'),
     ('POST', 'passkey/verify/begin'),
     ('POST', 'passkey/verify/finish'),
-    ('GET', 'aff'),
-    ('POST', 'aff_transfer'),
-    ('GET', 'topup/info'),
-    ('GET', 'topup/self'),
-    ('POST', 'topup'),          # 兑换码兑换（业务核心）
-    ('POST', 'topup/complete'), # 支付回流后完成订单（自助）
-    ('POST', 'amount'),         # 易支付金额试算（钱包页）
-    ('POST', 'pay'),            # 易支付下单
-    ('POST', 'stripe/amount'),
-    ('POST', 'stripe/pay'),
-    ('POST', 'creem/pay'),
-    ('POST', 'waffo/amount'),
-    ('POST', 'waffo/pay'),
-    ('POST', 'waffo-pancake/amount'),
-    ('POST', 'waffo-pancake/pay'),
+    ('GET', 'aff'),             # 个人页挂载只读（防 SPA 报错弹窗）；写操作已封
+    ('GET', 'topup/info'),      # 钱包页挂载只读
+    ('GET', 'topup/self'),      # 兑换记录只读
+    ('POST', 'topup'),          # 兑换码兑换（核心收款入口）
     ('PUT', 'setting'),
-    ('GET', '2fa/status'),
-    ('POST', '2fa/setup'),
-    ('POST', '2fa/enable'),
-    ('POST', '2fa/disable'),
-    ('POST', '2fa/backup_codes'),
-    ('GET', 'checkin'),
-    ('POST', 'checkin'),
-    ('GET', 'oauth/bindings'),
-    ('DELETE', 'oauth/bindings/*'),
+    ('GET', '2fa/status'),      # 个人页挂载只读
+    ('GET', 'checkin'),         # 个人页挂载只读
+    ('GET', 'oauth/bindings'),  # 个人页挂载只读
 }
 
-# 其余明确放行的自助接口（自身数据类）
+# 其余明确放行的自助接口（自身数据类；未开通的在线支付/订阅下单/MJ 均已收口为 404）
 API_SELF_EXACT = {
     ('GET', '/api/log/self'),
     ('GET', '/api/log/self/stat'),
@@ -118,24 +102,16 @@ API_SELF_EXACT = {
     ('GET', '/api/audit/self'),
     ('GET', '/api/data/self'),
     ('GET', '/api/data/flow/self'),
-    ('GET', '/api/mj/self'),
     ('GET', '/api/task/self'),
     ('GET', '/api/usage/token'),
-    # 分组只读（钱包/订阅页加载会调；new-api 会把 /api/group 301 到 /api/group/）
+    # 分组/订阅只读（钱包页挂载时前端会自动请求，放行只读防 404 报错弹窗；支付下单已全封）
     ('GET', '/api/group'),
     ('GET', '/api/group/'),
-    # 订阅自助（钱包页加载需要；/api/subscription/admin/* 管理面仍 404）
     ('GET', '/api/subscription/plans'),
     ('GET', '/api/subscription/self'),
-    ('PUT', '/api/subscription/self/preference'),
-    ('POST', '/api/subscription/balance/pay'),
-    ('POST', '/api/subscription/epay/pay'),
-    ('POST', '/api/subscription/stripe/pay'),
-    ('POST', '/api/subscription/creem/pay'),
-    ('POST', '/api/subscription/waffo-pancake/pay'),
 }
 
-# ── 3. SPA 管理页封禁前缀（情报伪装：管理功能在用户端不可见）────────
+# ── 3. SPA 管理页及内部端点封禁前缀（情报伪装：管理功能在用户端不可见）────────
 SPA_ADMIN_BLOCK_PREFIXES = (
     '/console/channel',
     '/console/user',
@@ -153,7 +129,10 @@ SPA_ADMIN_BLOCK_PREFIXES = (
     '/console/group',
     '/console/prefill-group',
     '/console/subscription',
+    '/console/midjourney',
+    '/console/task',
     '/admin',
     '/gw-admin',
+    '/__conversations',
     '/system-settings',
 )

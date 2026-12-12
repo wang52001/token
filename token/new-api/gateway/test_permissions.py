@@ -52,13 +52,12 @@ for m, p in [
     ('GET', '/api/user/token/status'), ('GET', '/api/user/sessions'),
     ('POST', '/api/user/sessions/revoke-others'),
     ('DELETE', '/api/user/sessions/abc123'),
-    ('GET', '/api/user/passkey'), ('POST', '/api/user/checkin'),
+    ('GET', '/api/user/passkey'),
     ('GET', '/api/user/checkin'), ('GET', '/api/user/aff'),
-    ('POST', '/api/user/aff_transfer'), ('GET', '/api/user/topup/info'),
+    ('GET', '/api/user/topup/info'),
     ('GET', '/api/user/topup/self'), ('POST', '/api/user/topup'),
     ('PUT', '/api/user/setting'), ('GET', '/api/user/2fa/status'),
-    ('POST', '/api/user/2fa/setup'), ('GET', '/api/user/oauth/bindings'),
-    ('DELETE', '/api/user/oauth/bindings/github'),
+    ('GET', '/api/user/oauth/bindings'),
     ('POST', '/api/user/login/passkey/begin'),
     ('POST', '/api/user/login/2fa'),
 ]:
@@ -71,32 +70,18 @@ for m, p in [
     ('GET', '/api/log/self'), ('GET', '/api/log/self/stat'),
     ('GET', '/api/log/self/search'), ('GET', '/api/log/token'),
     ('GET', '/api/audit/self'), ('GET', '/api/data/self'),
-    ('GET', '/api/data/flow/self'), ('GET', '/api/mj/self'),
+    ('GET', '/api/data/flow/self'),
     ('GET', '/api/task/self'), ('GET', '/api/task/abc/artifacts'),
     ('GET', '/api/usage/token'), ('GET', '/api/oauth/github'),
     ('GET', '/api/oauth/linuxdo'),
-    # 订阅自助（钱包页加载需要）
+    # 钱包页挂载只读（防前端报错弹窗；写操作/支付下单均已收口为 404）
     ('GET', '/api/subscription/plans'), ('GET', '/api/subscription/self'),
-    ('PUT', '/api/subscription/self/preference'),
-    ('POST', '/api/subscription/balance/pay'),
-    ('POST', '/api/subscription/epay/pay'),
-    ('POST', '/api/subscription/stripe/pay'),
-    ('POST', '/api/subscription/creem/pay'),
-    ('POST', '/api/subscription/waffo-pancake/pay'),
-    # 钱包页订阅区会调分组只读；支付试算/下单（在线充值未开时后端自行拒）
     ('GET', '/api/group'),
     ('GET', '/api/group/'),
-    ('POST', '/api/user/amount'), ('POST', '/api/user/pay'),
-    ('POST', '/api/user/topup/complete'),
-    ('POST', '/api/user/stripe/amount'), ('POST', '/api/user/stripe/pay'),
-    ('POST', '/api/user/creem/pay'),
-    ('POST', '/api/user/waffo/amount'), ('POST', '/api/user/waffo/pay'),
-    ('POST', '/api/user/waffo-pancake/amount'),
-    ('POST', '/api/user/waffo-pancake/pay'),
 ]:
     check('user', f'{m} {p}', up.resolve(m, p)[0], 'api')
 
-# ── 用户端：LLM 业务面 ───────────────────────────────────────────────
+# ── 用户端：LLM 业务面（已移除未开通的 /mj）──────────────────────────
 for m, p in [
     ('POST', '/v1/chat/completions'), ('POST', '/v1/completions'),
     ('POST', '/v1/responses'), ('POST', '/v1/messages'),
@@ -105,7 +90,7 @@ for m, p in [
     ('POST', '/v1/responses/compact'), ('POST', '/v1/alpha/search'),
     ('POST', '/v1beta/models/gemini-2.5-pro:generateContent'),
     ('GET', '/v1beta/models'), ('GET', '/v1beta/openai/models'),
-    ('POST', '/pg/chat/completions'), ('POST', '/mj/submit/imagine'),
+    ('POST', '/pg/chat/completions'),
 ]:
     check('user', f'{m} {p}', up.resolve(m, p)[0], 'llm')
 
@@ -169,8 +154,14 @@ for m, p in [
     ('GET', '/console/vendors'), ('GET', '/console/deployments'),
     ('GET', '/console/models'), ('GET', '/console/performance'),
     ('GET', '/console/audit'), ('GET', '/console/authz'),
+    ('GET', '/console/midjourney'), ('GET', '/console/task'),
     ('GET', '/system-settings'), ('GET', '/admin'),
     ('GET', '/gw-admin'), ('GET', '/gw-admin/console'), ('GET', '/gw-admin/policy'),
+    ('GET', '/gw-admin/conversations'), ('GET', '/__conversations'),
+    # 已收口的未开通接口（MJ / 在线支付 / 订阅支付）在用户端一律 404
+    ('GET', '/api/mj/self'), ('POST', '/api/user/pay'), ('POST', '/api/user/stripe/pay'),
+    ('POST', '/api/subscription/epay/pay'), ('POST', '/api/user/checkin'),
+    ('POST', '/api/user/aff_transfer'),
 ]:
     check('user', f'{m} {p}', up.resolve(m, p)[0], None)
 
@@ -358,8 +349,21 @@ check('codex', '仍注入假名', 'GPT-6.2 Sol' in _sys0, True)
 # 桥接路径联网由 Codex 客户端自理，网关不代抓 —— 提示里不应再出现代抓话术
 check('codex', 'agent 提示不代抓', '已联网抓取' not in _sys0, True)
 
-# 网关联网抓取（example.com + WorkBuddy 分享）
+# 网关联网抓取（SSRF 内网拦截 + example.com + WorkBuddy 分享）
 from user_side import web_fetch as _wf
+for _bad_u in (
+    'http://127.0.0.1:3000/api/status',
+    'http://localhost:8045/api/accounts',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://10.0.0.1/admin',
+    'http://192.168.1.1/',
+    'http://100.64.0.1/',
+    'http://[::1]:3000/',
+    'file:///etc/passwd',
+    'http://internal.localhost/secret',
+):
+    check('ssrf', f'拦截内网/非法 {_bad_u}', _wf._is_safe_public_url(_bad_u, resolve_dns=False)[0], False)
+check('ssrf', '放行公网 https', _wf._is_safe_public_url('https://example.com', resolve_dns=False)[0], True)
 _ex_text, _ex_err = _wf.fetch_url('https://example.com')
 check('web', 'example.com 可抓', bool(_ex_text) and 'Example' in (_ex_text or ''), True)
 _wb = 'https://workbuddy.link/p/IxxApUylzeA6SmPassTfj5?ext2=copy_link'

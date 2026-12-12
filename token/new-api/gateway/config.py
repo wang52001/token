@@ -26,30 +26,18 @@ UPSTREAM_TIMEOUT = 600  # 秒，与原 codex_shim 保持一致
 # ── 用户端（对外售卖入口）───────────────────────────────────────────
 USER_LISTEN_HOST = os.environ.get('USER_LISTEN_HOST', '0.0.0.0')
 USER_LISTEN_PORT = int(os.environ.get('USER_LISTEN_PORT', '3001'))
-USER_LOG_FILE = os.environ.get(
-    'USER_LOG_FILE',
-    '/Users/wjw/Desktop/token/new-api/logs/gateway-user.log')
+USER_LOG_FILE = os.environ.get('USER_LOG_FILE', '/tmp/gateway-user.log')
 
 # ── 管理端（内部运营入口）───────────────────────────────────────────
-# 只绑 127.0.0.1：仅本机与 Cloudflare Tunnel（localhost 回源）可达，
-# 不暴露到局域网/公网。
+# 本地开发只绑 127.0.0.1；云上单端口模式由 edge.py 按管理域名分流。
 ADMIN_LISTEN_HOST = os.environ.get('ADMIN_LISTEN_HOST', '127.0.0.1')
 ADMIN_LISTEN_PORT = int(os.environ.get('ADMIN_LISTEN_PORT', '3002'))
-ADMIN_LOG_FILE = os.environ.get(
-    'ADMIN_LOG_FILE',
-    '/Users/wjw/Desktop/token/new-api/logs/gateway-admin.log')
+ADMIN_LOG_FILE = os.environ.get('ADMIN_LOG_FILE', '/tmp/gateway-admin.log')
 
-# ── 对话内容记录（user_side/conversation_log.py 读取）────────────────
-# new-api rc.35 使用日志 content 恒空 → 在网关层落盘真实对话供回看。
-# 查看端点： GET {用户端}/__conversations?token=CONVO_VIEW_TOKEN
-# 默认值内置于 conversation_log.py；如需覆盖（强烈建议 token 换成强随机值），
-# 在 .env 或 Render 环境变量里设置下列键：
-#   CONVO_VIEW_TOKEN   查看端点 token（默认 c0nv0-9b2e-7d4f-aa11）
-#   CONVO_LOG_FILE     JSONL 落盘路径（默认与 USER_LOG_FILE 同目录）
-#   CONVO_MAX_CHARS    单条请求/响应正文最大字符数（默认 200000）
-#   CONVO_MAX_RECORDS  内存环形缓冲条数（默认 300）
-
-# 管理端鉴权由上游 new-api 自身的管理员登录（JWT role>=10）把关。
+# ── 对话内容记录（gateway/conversation_store.py，仅管理端 /gw-admin/conversations 可查）──
+# new-api rc.35 使用日志 content 恒空 → 在网关层落盘真实对话供管理员排查。
+# 可通过环境变量覆盖：CONVO_LOG_FILE / CONVO_MAX_CHARS / CONVO_MAX_RECORDS。
+# 管理端鉴权由上游 new-api 自身的管理员登录（JWT role>=10）把关，不再使用硬编码 token。
 
 # ── 运行时路由与双价策略文件（支持管理员热修改，user_side / admin_side 共享纯数据）──
 # 不存在时自动按内置默认生成；修改后网关自动按 mtime 热加载，无需重启。

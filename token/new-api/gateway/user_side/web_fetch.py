@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -52,12 +54,83 @@ class _TextExtractor(HTMLParser):
         return '\n'.join(self._chunks)
 
 
+_BLOCKED_HOST_SUFFIXES = ('.local', '.localhost', '.internal', '.lan', '.home', '.arpa')
+_CGNAT_NET = ipaddress.ip_network('100.64.0.0/10')
+
+
+def _ip_is_blocked(ip_obj):
+    if (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local
+            or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified):
+        return True
+    if ip_obj.version == 4 and ip_obj in _CGNAT_NET:
+        return True
+    if getattr(ip_obj, 'ipv4_mapped', None) is not None:
+        return _ip_is_blocked(ip_obj.ipv4_mapped)
+    return False
+
+
+def _is_safe_public_url(url, resolve_dns=True):
+    """SSRF 防护：只允许公网 http/https URL，拦截 localhost、内网 IP 与云元数据地址。"""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        return False, 'invalid url'
+    if parsed.scheme not in ('http', 'https'):
+        return False, 'disallowed scheme'
+    host = (parsed.hostname or '').strip().lower().rstrip('.')
+    if not host:
+        return False, 'missing host'
+    if host in ('localhost', 'metadata.google.internal') or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        return False, 'blocked internal host'
+    # 直接 IP 字面量先校验
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if _ip_is_blocked(ip_obj):
+            return False, 'blocked non-public ip'
+        return True, ''
+    except ValueError:
+        pass
+    if not resolve_dns:
+        return True, ''
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == 'https' else 80),
+                                   type=socket.SOCK_STREAM)
+    except OSError as e:
+        return False, f'dns error: {e}'
+    if not infos:
+        return False, 'dns empty'
+    for _, _, _, _, sockaddr in infos:
+        try:
+            ip_obj = ipaddress.ip_address(sockaddr[0])
+        except ValueError:
+            continue
+        if _ip_is_blocked(ip_obj):
+            return False, 'resolved to non-public ip'
+    return True, ''
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """重定向每一跳均复核 SSRF 防护，防止 302 跳到 127.0.0.1 / 169.254.169.254。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        ok, reason = _is_safe_public_url(newurl, resolve_dns=True)
+        if not ok:
+            raise urllib.error.URLError(f'blocked redirect target ({reason})')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
 def _http_get(url, timeout=_TIMEOUT):
+    ok, reason = _is_safe_public_url(url, resolve_dns=True)
+    if not ok:
+        raise ValueError(f'blocked url ({reason})')
     req = urllib.request.Request(url, headers={
         'User-Agent': _UA,
         'Accept': 'text/html,application/json,*/*;q=0.8',
     })
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _SAFE_OPENER.open(req, timeout=timeout) as resp:
         raw = resp.read(_MAX_BYTES + 1)
         ctype = (resp.headers.get('Content-Type') or '').lower()
     if len(raw) > _MAX_BYTES:
