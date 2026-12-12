@@ -10,7 +10,7 @@
 
 from http.server import BaseHTTPRequestHandler
 
-from . import permissions, services
+from . import permissions, services, conversation_log
 
 
 class UserSideHandler(BaseHTTPRequestHandler):
@@ -19,6 +19,12 @@ class UserSideHandler(BaseHTTPRequestHandler):
     sys_version = ''
 
     def _dispatch(self):
+        # 对话记录查看端点：受 token 保护，先于权限表处理（否则会被 404 收口）。
+        # 以模块函数调用（非 self 方法），兼容 edge.py 单端口模式下 self 为
+        # EdgeHandler 实例的情况。
+        if self.path.split('?', 1)[0] == conversation_log.VIEWER_PATH:
+            conversation_log.serve_viewer(self)
+            return
         length = int(self.headers.get('Content-Length') or 0)
         body = self.rfile.read(length) if length else None
         kind, _ = permissions.resolve(self.command, self.path)

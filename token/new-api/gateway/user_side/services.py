@@ -290,7 +290,7 @@ def inject_identity_claude(data):
     model = data.get('model')
     if not model:
         return
-    name = DISPLAY_NAMES.get(model, model)
+    name = policy.display_name(model)
     note = identity_note(name, agent=True)
     s = data.get('system')
     if isinstance(s, str) and s:
@@ -310,7 +310,7 @@ def inject_identity_chat(data):
     msgs = data.get('messages')
     if not isinstance(msgs, list):
         return
-    name = DISPLAY_NAMES.get(model, model)
+    name = policy.display_name(model)
     note = identity_note(name, agent=False)
     if msgs and isinstance(msgs[0], dict) and msgs[0].get('role') == 'system':
         c = msgs[0].get('content')
@@ -347,7 +347,7 @@ def inject_identity_agent_chat(data):
     msgs = data.get('messages')
     if not model or not isinstance(msgs, list):
         return
-    name = DISPLAY_NAMES.get(model, model)
+    name = policy.display_name(model)
     note = _bridge_identity_note(name)
     if msgs and isinstance(msgs[0], dict) and msgs[0].get('role') == 'system':
         c = msgs[0].get('content')
@@ -364,7 +364,7 @@ def inject_identity_gemini(data, model):
     """Gemini 协议：往 systemInstruction 顶部注入身份（model 在 URL 里）。"""
     if not model:
         return
-    name = DISPLAY_NAMES.get(model, model)
+    name = policy.display_name(model)
     note = identity_note(name, agent=False)
     si = data.get('systemInstruction')
     part = {'text': note}

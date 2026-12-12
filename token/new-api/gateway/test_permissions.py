@@ -202,36 +202,74 @@ for m, p in [
 ]:
     check('admin', f'business {m} {p}', ap.resolve(m, p, None)[0], None)
 
-# ── 模型目录与按 tools 分流（2026-12）：15 模型目录、codex/对话 双渠道 ──
+# ── 模型目录与按 tools 分流（2026-12）：16 模型目录（9 GPT + 4 Claude + 3 Gemini）──
 import json as _json
 
 from user_side import services as us
 from user_side import model_policy as _pol
 
-check('policy', '目录 15 模型', len(_pol.public_ids()), 15)
+check('policy', '目录 16 模型', len(_pol.public_ids()), 16)
+check('policy', 'GPT 9 模型齐备',
+      [m['id'] for m in _pol.all_models() if m['vendor'] == 'OpenAI'],
+      ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra',
+       'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-luna'])
+check('policy', '下架 5.6-sol/terra',
+      (_pol.is_public('gpt-5.6-sol'), _pol.is_public('gpt-5.6-terra')), (False, False))
 check('policy', '无 tools 分流 -chat', _pol.route('claude-opus-5-5', False),
       'claude-opus-5-5-chat')
 check('policy', '带 tools 不分流', _pol.route('claude-opus-5-5', True), 'claude-opus-5-5')
-check('policy', 'GPT 无 tools 分流', _pol.route('gpt-6.2-sol', False),
-      'gpt-6.2-sol-chat')
-check('policy', 'Gemini 带 tools 不分流', _pol.route('gemini-4-carbon', True),
-      'gemini-4-carbon')
+check('policy', 'GPT 无 tools 分流', _pol.route('gpt-6.3-astra', False),
+      'gpt-6.3-astra-chat')
+check('policy', 'GPT 带 tools 直连', _pol.route('gpt-6.3-astra', True), 'gpt-6.3-astra')
+check('policy', 'Gemini 带 tools 不分流', _pol.route('gemini-4-neon', True),
+      'gemini-4-neon')
 check('policy', '非目录原样路由', _pol.route('qwen-real', False), 'qwen-real')
-check('policy', '别名归一化', _pol.normalize('claude-opus-5.5'), 'claude-opus-5-5')
+check('policy', 'Claude 点号归一化', _pol.normalize('claude-opus-5.5'), 'claude-opus-5-5')
+check('policy', 'Claude Code 短别名',
+      (_pol.normalize('fable'), _pol.normalize('opus'), _pol.normalize('best'),
+       _pol.normalize('sonnet'), _pol.normalize('haiku'), _pol.normalize('opus[1m]')),
+      ('claude-fable-5-2', 'claude-opus-5-5', 'claude-opus-5-5',
+       'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5'))
+check('policy', '反重力思考档位归一化',
+      (_pol.normalize('gemini-4-neon-xhigh'), _pol.normalize('gemini-4-carbon-high'),
+       _pol.normalize('gemini-4-hydrogen-low'), _pol.normalize('claude-opus-5-5-max')),
+      ('gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'claude-opus-5-5'))
+check('policy', '短别名带 tools 路由', _pol.route('opus', True), 'claude-opus-5-5')
+check('policy', '短别名纯聊天路由', _pol.route('sonnet', False), 'claude-sonnet-5-5-chat')
+check('policy', '反重力后缀纯聊天路由', _pol.route('gemini-4-neon-xhigh', False),
+      'gemini-4-neon-chat')
+check('policy', '反重力后缀带 tools 路由', _pol.route('gemini-4-neon-xhigh', True),
+      'gemini-4-neon')
+check('policy', '别名展示名解析',
+      (_pol.display_name('opus'), _pol.display_name('gemini-4-neon-xhigh')),
+      ('Claude Opus 5.5', 'Gemini 4 Neon'))
+check('policy', '对话渠道就近映射',
+      (_pol.channel_plan()['chat']['mapping']['gpt-6.3-astra-chat'],
+       _pol.channel_plan()['chat']['mapping']['gpt-6.2-astra-chat'],
+       _pol.channel_plan()['chat']['mapping']['gpt-6.1-terra-chat']),
+      ('gpt-6-astra', 'gpt-6-astra', 'gpt-5.6-terra'))
 check('policy', '日志别名还原', _pol.log_model_name('claude-opus-5-5-chat'),
       'claude-opus-5-5')
 check('policy', '非目录日志 --', _pol.log_model_name('qwen-real'), '--')
 
-# rewrite_body：纯聊天 → -chat；/v1/messages 带 tools(Claude Code) → 不变
+# rewrite_body：纯聊天 → -chat；/v1/messages 带 tools(Claude Code) → 归一化标准 id
 _r = us.rewrite_body('/v1/chat/completions',
     _json.dumps({'model': 'claude-opus-5-5',
                  'messages': [{'role': 'user', 'content': 'hi'}]}).encode(), inject=True)
 check('route', 'chat 无 tools → -chat', _json.loads(_r[1])['model'], 'claude-opus-5-5-chat')
 _r = us.rewrite_body('/v1/messages',
-    _json.dumps({'model': 'claude-opus-5-5',
+    _json.dumps({'model': 'opus',
                  'tools': [{'type': 'function', 'name': 'shell'}],
                  'messages': [{'role': 'user', 'content': 'hi'}]}).encode(), inject=True)
-check('route', 'messages 带 tools 不改写', _json.loads(_r[1])['model'], 'claude-opus-5-5')
+_r_body = _json.loads(_r[1])
+check('route', 'messages 短别名带 tools → 标准 id', _r_body['model'], 'claude-opus-5-5')
+check('identity', 'messages 短别名注入展示名', 'Claude Opus 5.5' in str(_r_body.get('system')), True)
+_rg = us.rewrite_body('/v1beta/models/gemini-4-neon-xhigh:generateContent',
+    _json.dumps({'contents': [{'role': 'user', 'parts': [{'text': 'hi'}]}]}).encode(), inject=True)
+check('route', 'gemini 思考后缀无 tools → -chat',
+      _rg[0], '/v1beta/models/gemini-4-neon-chat:generateContent')
+check('identity', 'gemini 思考后缀注入展示名',
+      'Gemini 4 Neon' in str(_json.loads(_rg[1]).get('systemInstruction')), True)
 
 # ── chat/completions 身份注入 + 看板/日志假名过滤（2026-09-13）────────
 _chat = {'model': 'gpt-6.2-sol',
