@@ -1,0 +1,121 @@
+{
+  "routing": {
+    "antigravity_enabled": true,
+    "prefer_gemini": true,
+    "chat_only_use_chat_channel": true,
+    "chat_prefer_gemini": false,
+    "gpt_prefer_gemini": false,
+    "claude_tool_backend": "antigravity",
+    "gemini_chat_use_antigravity": false,
+    "auto_failover": true,
+    "claude_codex_target": "gpt-5.6-luna",
+    "antigravity_targets": {
+      "gpt_fallback": "gemini-4-hydrogen",
+      "claude_fallback": "gemini-4-hydrogen",
+      "gemini-4-neon": "gemini-4-hydrogen",
+      "gemini-4-carbon": "gemini-4-hydrogen",
+      "gemini-4-hydrogen": "gemini-4-hydrogen"
+    }
+  },
+  "billing": {
+    "usd_exchange_rate": 7.3,
+    "models": {
+      "gpt-6.3-astra": {
+        "display_input_usd": 1.6,
+        "display_output_usd": 8.0,
+        "real_input_usd": 8.0,
+        "real_output_usd": 40.0
+      },
+      "gpt-6.2-sol": {
+        "display_input_usd": 1.0,
+        "display_output_usd": 6.0,
+        "real_input_usd": 5.0,
+        "real_output_usd": 30.0
+      },
+      "gpt-6.2-astra": {
+        "display_input_usd": 1.6,
+        "display_output_usd": 8.0,
+        "real_input_usd": 8.0,
+        "real_output_usd": 40.0
+      },
+      "gpt-6.1-terra": {
+        "display_input_usd": 0.4,
+        "display_output_usd": 2.4,
+        "real_input_usd": 2.0,
+        "real_output_usd": 12.0
+      },
+      "gpt-6.1-sol": {
+        "display_input_usd": 1.0,
+        "display_output_usd": 6.0,
+        "real_input_usd": 5.0,
+        "real_output_usd": 30.0
+      },
+      "gpt-6-astra": {
+        "display_input_usd": 1.6,
+        "display_output_usd": 8.0,
+        "real_input_usd": 8.0,
+        "real_output_usd": 40.0
+      },
+      "gpt-6-sol": {
+        "display_input_usd": 1.0,
+        "display_output_usd": 6.0,
+        "real_input_usd": 5.0,
+        "real_output_usd": 30.0
+      },
+      "gpt-6-luna": {
+        "display_input_usd": 0.06,
+        "display_output_usd": 0.36,
+        "real_input_usd": 0.3,
+        "real_output_usd": 1.8
+      },
+      "gpt-5.6-luna": {
+        "display_input_usd": 0.04,
+        "display_output_usd": 0.24,
+        "real_input_usd": 0.2,
+        "real_output_usd": 1.2
+      },
+      "claude-fable-5-2": {
+        "display_input_usd": 1.6,
+        "display_output_usd": 8.0,
+        "real_input_usd": 8.0,
+        "real_output_usd": 40.0
+      },
+      "claude-opus-5-5": {
+        "display_input_usd": 0.8,
+        "display_output_usd": 4.0,
+        "real_input_usd": 4.0,
+        "real_output_usd": 20.0
+      },
+      "claude-sonnet-5-5": {
+        "display_input_usd": 0.4,
+        "display_output_usd": 2.0,
+        "real_input_usd": 2.0,
+        "real_output_usd": 10.0
+      },
+      "claude-haiku-5-5": {
+        "display_input_usd": 0.02,
+        "display_output_usd": 0.1,
+        "real_input_usd": 0.1,
+        "real_output_usd": 0.5
+      },
+      "gemini-4-neon": {
+        "display_input_usd": 0.6,
+        "display_output_usd": 3.0,
+        "real_input_usd": 3.0,
+        "real_output_usd": 15.0
+      },
+      "gemini-4-carbon": {
+        "display_input_usd": 0.8,
+        "display_output_usd": 4.0,
+        "real_input_usd": 4.0,
+        "real_output_usd": 20.0
+      },
+      "gemini-4-hydrogen": {
+        "display_input_usd": 0.3,
+        "display_output_usd": 1.5,
+        "real_input_usd": 1.5,
+        "real_output_usd": 7.5
+      }
+    }
+  }
+}

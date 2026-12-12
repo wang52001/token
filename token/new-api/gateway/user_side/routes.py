@@ -154,5 +154,6 @@ SPA_ADMIN_BLOCK_PREFIXES = (
     '/console/prefill-group',
     '/console/subscription',
     '/admin',
+    '/gw-admin',
     '/system-settings',
 )

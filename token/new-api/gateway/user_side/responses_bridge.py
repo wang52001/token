@@ -441,6 +441,8 @@ def stream_sse_bridge(handler, resp, model, custom_tools=frozenset(), capture=No
                 if isinstance(obj, dict) and obj.get('error'):
                     st.finalize(error=obj['error'])
                     continue
+                if isinstance(obj, dict) and obj.get('usage') and model:
+                    services.scale_usage_obj(obj, model)
                 st.handle_chunk(obj)
         st.finalize()
         if capture is not None:

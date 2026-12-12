@@ -39,12 +39,23 @@ ADMIN_LOG_FILE = os.environ.get(
     'ADMIN_LOG_FILE',
     '/Users/wjw/Desktop/token/new-api/logs/gateway-admin.log')
 
+# ── 对话内容记录（user_side/conversation_log.py 读取）────────────────
+# new-api rc.35 使用日志 content 恒空 → 在网关层落盘真实对话供回看。
+# 查看端点： GET {用户端}/__conversations?token=CONVO_VIEW_TOKEN
+# 默认值内置于 conversation_log.py；如需覆盖（强烈建议 token 换成强随机值），
+# 在 .env 或 Render 环境变量里设置下列键：
+#   CONVO_VIEW_TOKEN   查看端点 token（默认 c0nv0-9b2e-7d4f-aa11）
+#   CONVO_LOG_FILE     JSONL 落盘路径（默认与 USER_LOG_FILE 同目录）
+#   CONVO_MAX_CHARS    单条请求/响应正文最大字符数（默认 200000）
+#   CONVO_MAX_RECORDS  内存环形缓冲条数（默认 300）
+
 # 管理端鉴权由上游 new-api 自身的管理员登录（JWT role>=10）把关。
 
-# ── 上游渠道分工（用户端路由规则见 user_side/model_policy.py）────────
-# 对话模型：纯聊天（请求不带 tools）
-# 全部真实模型codex：带 tools 的客户端（Codex / Claude Code / 函数调用）
-# 具体模型清单、映射与费率不在网关硬编码，由 provision_models.py 下发到 new-api。
+# ── 运行时路由与双价策略文件（支持管理员热修改，user_side / admin_side 共享纯数据）──
+# 不存在时自动按内置默认生成；修改后网关自动按 mtime 热加载，无需重启。
+RUNTIME_POLICY_FILE = os.environ.get(
+    'RUNTIME_POLICY_FILE',
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), 'runtime_policy.json'))
 
 # ── 各端对外"官网地址"（钉进 /api/status 的 server_address）────────────
 # 前端 CC Switch / Cherry Studio 等导入入口读取该值生成：

@@ -1,143 +1,28 @@
-"""gateway/user_side/model_policy.py - 用户端模型目录、路由与费率
+"""gateway/user_side/model_policy.py - 用户端模型目录、三渠道分流与双价费率
 
 用户端对外售卖面的【唯一模型真相来源】：
-  1. 客户能看到的模型（GPT 9 档 / Claude Code 4 档 / 反重力 Gemini 3 档，共 16 个）
-  2. 每个模型被问「你是什么模型」时应回答的显示名
-  3. 请求实际落到上游哪个模型（按 是否带 tools 分流两个上游渠道）
-  4. 每个模型的对外费率（$/1M tokens），同时换算成 new-api 倍率
-
-路由规则（2026-12 定案）：
-  · 带 tools（Codex / Claude Code / 任何函数调用）= 按厂商分流两个真实渠道：
-      GPT    → 「全部真实模型codex」渠道（#13，管理员真实 ChatGPT Plus）1:1 直连
-      Claude → 「反重力Antigravity」渠道（#14，Antigravity 账号池反代）：
-               opus/sonnet 落真 Claude；fable 就近落 sonnet；haiku 落 gemini-3.8-flash
-               （省 Claude 额度，符合「低档优先 Gemini」策略）
-      Gemini → 渠道 #14 落真 Gemini（neon/carbon/hydrogen 与上游同名 1:1）
-  · 不带 tools（纯聊天 / 网页游乐场）= 走「对话模型」渠道（#12，ai.demean.cn）
-      统一使用「客户模型名 + -chat」别名（别名只挂在对话模型渠道的 abilities 上），
-      由 new-api 的 model_mapping 映射为对话渠道的真实模型名（chat_upstream + openai/ 前缀）：
-      其中 6.3-astra / 6.2-astra / 6.1-terra 在 #12 上游无货，同档就近映射到
-      gpt-6-astra / gpt-5.6-terra；其余 6 个 GPT 直连对应 openai/ 模型；
-      Claude / Gemini 映射到 openai/gpt-5.6-luna。
-      别名与客户模型一一对应，日志/看板/计费都能还原成客户选的那一个。
-
-费率换算：new-api 的 model_ratio 1 = $0.002/1K = $2/1M tokens；
-completion_ratio = 输出单价 / 输入单价。
+  1. 客户能看到的 16 个模型（OpenAI 9 档 / Claude Code 4 档 / 反重力 Gemini 3 档）
+  2. 每个模型被问「你是什么模型」时应回答的展示名（绝不泄露底层渠道/模型）
+  3. 三渠道分流与自动兜底链（不分网页游乐场与客户自配客户端）：
+     - chat        （渠道 #12，对话模型，`<id>-chat` 别名）：承接纯聊天（无 tools）
+     - codex       （渠道 #13，真实 ChatGPT Plus 9 模型，`<id>` 裸名，priority=0）：
+                   承接 GPT 9 档 1:1 工具调用，及 Claude/Gemini 的 luna 兜底
+     - antigravity （渠道 #14「反重力Antigravity」，priority=10 承接 7 个 Claude/Gemini 裸名 +
+                   16 个 `<id>-ag` 专属别名）：承接 Gemini/Claude 优先路由，以及 ChatGPT Plus
+                   额度耗尽后的自动兜底
+  4. 双价倍率与 Token 换算：
+     - 前台展示价（低倍率）：用于用户端 /api/pricing、/api/ratio_config 及日志详情展示
+     - 后台真实价（管理员可热调整）：下发给 new-api 实际扣费
+     - Token 展示换算系数（`scale_in = real_in / display_in`，`scale_out = real_out / display_out`）：
+       保证用户端展示的 Token × 前台展示单价 == 后台按真实倍率实际扣除的金额
 """
 
 import re
 
-# 模型目录（2026-12-12 对齐 Codex 9 档 + Claude Code 4 档 + Antigravity 3 档）：
-#   id            = 客户在客户端填写的标准模型名
-#   target        = 渠道 #13（codex）落地的真实模型名
-#   chat_target   = 「不带 tools」时路由用的 -chat 别名（只挂在渠道 #12 上）
-#   chat_upstream = 渠道 #12（对话模型，ai.demean.cn）实际映射到的上游模型（部署时加 openai/ 前缀）
-# 费率均为官方 API 标价（$/1M tokens）。
-MODELS = (
-    # ── OpenAI：对齐 Codex 推荐模型集（9 档，与渠道 #13 真实模型 1:1 对应）──
-    {
-        'id': 'gpt-6.3-astra', 'name': 'GPT-6.3 Astra', 'vendor': 'OpenAI',
-        'input_usd': 8.00, 'output_usd': 40.00,
-        'target': 'gpt-6.3-astra', 'chat_target': 'gpt-6.3-astra-chat',
-        'chat_upstream': 'gpt-6-astra',
-    },
-    {
-        'id': 'gpt-6.2-sol', 'name': 'GPT-6.2 Sol', 'vendor': 'OpenAI',
-        'input_usd': 5.00, 'output_usd': 30.00,
-        'target': 'gpt-6.2-sol', 'chat_target': 'gpt-6.2-sol-chat',
-        'chat_upstream': 'gpt-6.2-sol',
-    },
-    {
-        'id': 'gpt-6.2-astra', 'name': 'GPT-6.2 Astra', 'vendor': 'OpenAI',
-        'input_usd': 8.00, 'output_usd': 40.00,
-        'target': 'gpt-6.2-astra', 'chat_target': 'gpt-6.2-astra-chat',
-        'chat_upstream': 'gpt-6-astra',
-    },
-    {
-        'id': 'gpt-6.1-terra', 'name': 'GPT-6.1 Terra', 'vendor': 'OpenAI',
-        'input_usd': 2.00, 'output_usd': 12.00,
-        'target': 'gpt-6.1-terra', 'chat_target': 'gpt-6.1-terra-chat',
-        'chat_upstream': 'gpt-5.6-terra',
-    },
-    {
-        'id': 'gpt-6.1-sol', 'name': 'GPT-6.1 Sol', 'vendor': 'OpenAI',
-        'input_usd': 5.00, 'output_usd': 30.00,
-        'target': 'gpt-6.1-sol', 'chat_target': 'gpt-6.1-sol-chat',
-        'chat_upstream': 'gpt-6.1-sol',
-    },
-    {
-        'id': 'gpt-6-astra', 'name': 'GPT-6 Astra', 'vendor': 'OpenAI',
-        'input_usd': 8.00, 'output_usd': 40.00,
-        'target': 'gpt-6-astra', 'chat_target': 'gpt-6-astra-chat',
-        'chat_upstream': 'gpt-6-astra',
-    },
-    {
-        'id': 'gpt-6-sol', 'name': 'GPT-6 Sol', 'vendor': 'OpenAI',
-        'input_usd': 5.00, 'output_usd': 30.00,
-        'target': 'gpt-6-sol', 'chat_target': 'gpt-6-sol-chat',
-        'chat_upstream': 'gpt-6-sol',
-    },
-    {
-        'id': 'gpt-6-luna', 'name': 'GPT-6 Luna', 'vendor': 'OpenAI',
-        'input_usd': 0.30, 'output_usd': 1.80,
-        'target': 'gpt-6-luna', 'chat_target': 'gpt-6-luna-chat',
-        'chat_upstream': 'gpt-6-luna',
-    },
-    {
-        'id': 'gpt-5.6-luna', 'name': 'GPT-5.6 Luna', 'vendor': 'OpenAI',
-        'input_usd': 0.20, 'output_usd': 1.20,
-        'target': 'gpt-5.6-luna', 'chat_target': 'gpt-5.6-luna-chat',
-        'chat_upstream': 'gpt-5.6-luna',
-    },
-    # ── Anthropic：对齐 Claude Code 官方最新 4 档（Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5）──
-    #    with-tools 经渠道 #14（反重力）落真 Claude；fable→sonnet、haiku→gemini-3.8-flash
-    {
-        'id': 'claude-fable-5-2', 'name': 'Claude Fable 5.2', 'vendor': 'Anthropic',
-        'input_usd': 8.00, 'output_usd': 40.00,
-        'target': 'claude-sonnet-5-5', 'chat_target': 'claude-fable-5-2-chat',
-        'chat_upstream': 'gpt-5.6-luna',
-    },
-    {
-        'id': 'claude-opus-5-5', 'name': 'Claude Opus 5.5', 'vendor': 'Anthropic',
-        'input_usd': 4.00, 'output_usd': 20.00,
-        'target': 'claude-opus-5-5', 'chat_target': 'claude-opus-5-5-chat',
-        'chat_upstream': 'gpt-5.6-luna',
-    },
-    {
-        'id': 'claude-sonnet-5-5', 'name': 'Claude Sonnet 5.5', 'vendor': 'Anthropic',
-        'input_usd': 2.00, 'output_usd': 10.00,
-        'target': 'claude-sonnet-5-5', 'chat_target': 'claude-sonnet-5-5-chat',
-        'chat_upstream': 'gpt-5.6-luna',
-    },
-    {
-        'id': 'claude-haiku-5-5', 'name': 'Claude Haiku 5.5', 'vendor': 'Anthropic',
-        'input_usd': 0.10, 'output_usd': 0.50,
-        'target': 'gemini-3.8-flash', 'chat_target': 'claude-haiku-5-5-chat',
-        'chat_upstream': 'gpt-5.6-luna',
-    },
-    # ── Google：对齐反重力（Antigravity）个人 Pro/Ultra 版 3 档（Neon / Carbon / Hydrogen）──
-    #    with-tools 经渠道 #14 落真 Gemini，上游同名 1:1 直连
-    {
-        'id': 'gemini-4-neon', 'name': 'Gemini 4 Neon', 'vendor': 'Google',
-        'input_usd': 3.00, 'output_usd': 15.00,
-        'target': 'gemini-4-neon', 'chat_target': 'gemini-4-neon-chat',
-        'chat_upstream': 'gpt-5.6-luna',
-    },
-    {
-        'id': 'gemini-4-carbon', 'name': 'Gemini 4 Carbon', 'vendor': 'Google',
-        'input_usd': 4.00, 'output_usd': 20.00,
-        'target': 'gemini-4-carbon', 'chat_target': 'gemini-4-carbon-chat',
-        'chat_upstream': 'gpt-5.6-luna',
-    },
-    {
-        'id': 'gemini-4-hydrogen', 'name': 'Gemini 4 Hydrogen', 'vendor': 'Google',
-        'input_usd': 1.50, 'output_usd': 7.50,
-        'target': 'gemini-4-hydrogen', 'chat_target': 'gemini-4-hydrogen-chat',
-        'chat_upstream': 'gpt-5.6-luna',
-    },
-)
+import policy_store
 
-_BY_ID = {m['id']: m for m in MODELS}
+MODELS = policy_store.BASE_MODELS
+_BY_ID = policy_store.BASE_BY_ID
 _BY_ID_LOW = {m['id'].lower(): m['id'] for m in MODELS}
 
 # 兼容别名（均归一化到目录标准 id）：
@@ -158,26 +43,31 @@ _ALIASES = {
     'sonnet[1m]': 'claude-sonnet-5-5',
 }
 
-# 反重力 CLI / 第三方客户端常见思考档位后缀（仅对目录内 Claude/Gemini 生效）
 _EFFORT_SUFFIX_RE = re.compile(r'-(?:low|medium|high|xhigh|max)$', re.IGNORECASE)
 _CONTEXT_SUFFIX_RE = re.compile(r'\[1m\]$', re.IGNORECASE)
 
-# 对话渠道别名 → 对外模型（日志/看板把别名还原为客户看到的模型名）
-_CHAT_ALIAS_TO_ID = {m['chat_target']: m['id'] for m in MODELS}
+# 内部渠道别名 → 对外模型（日志/看板把所有内部别名还原为客户看到的模型名）
+_INTERNAL_ALIAS_TO_ID = {}
+for _m in MODELS:
+    _INTERNAL_ALIAS_TO_ID[_m['chat_target']] = _m['id']
+    _INTERNAL_ALIAS_TO_ID[_m['ag_target']] = _m['id']
+_CHAT_ALIAS_TO_ID = _INTERNAL_ALIAS_TO_ID
 
 
 def all_models():
     return MODELS
 
 
-def normalize(model):
-    """把客户写的模型名归一化到目录 id；不在目录内返回 None。
+def routing_config():
+    return policy_store.load()['routing']
 
-    兼容：
-      - 大小写不敏感
-      - Claude 点号版本（claude-opus-5.5）与 Claude Code 短别名（fable/opus/best/sonnet/haiku/[1m]）
-      - 反重力 Antigravity 思考档位后缀（gemini-4-neon-xhigh / claude-opus-5-5-high 等）
-    """
+
+def billing_config():
+    return policy_store.load()['billing']
+
+
+def normalize(model):
+    """把客户写的模型名归一化到目录 id；不在目录内返回 None。"""
     if not isinstance(model, str) or not model:
         return None
     raw = model.strip()
@@ -188,14 +78,12 @@ def normalize(model):
         return _BY_ID_LOW[low]
     if low in _ALIASES:
         return _ALIASES[low]
-    # 剥离 [1m] 上下文标记（如 claude-opus-5-5[1m]）
     stripped = _CONTEXT_SUFFIX_RE.sub('', low)
     if stripped != low:
         if stripped in _BY_ID_LOW:
             return _BY_ID_LOW[stripped]
         if stripped in _ALIASES:
             return _ALIASES[stripped]
-    # 剥离思考档位后缀（如 gemini-4-neon-xhigh / gemini-4-carbon-high / claude-opus-5-5-medium）
     base = _EFFORT_SUFFIX_RE.sub('', stripped)
     if base != stripped:
         cand = _BY_ID_LOW.get(base) or _ALIASES.get(base)
@@ -218,45 +106,203 @@ def display_name(model):
     return _BY_ID[mid]['name'] if mid else model
 
 
-def model_ratio(model):
-    """new-api 输入倍率（$2/1M = 1）。"""
-    mid = normalize(model)
-    return round(_BY_ID[mid]['input_usd'] / 2.0, 4) if mid else None
+def _model_billing(mid):
+    cfg = billing_config()['models'].get(mid)
+    if cfg:
+        return cfg
+    m = _BY_ID[mid]
+    return {
+        'display_input_usd': m['display_input_usd'],
+        'display_output_usd': m['display_output_usd'],
+        'real_input_usd': m['real_input_usd'],
+        'real_output_usd': m['real_output_usd'],
+    }
 
 
-def completion_ratio(model):
+def display_prices(model):
+    """返回前台展示单价 (display_input_usd, display_output_usd)（$/1M tokens）。"""
     mid = normalize(model)
     if not mid:
         return None
-    m = _BY_ID[mid]
-    return round(m['output_usd'] / m['input_usd'], 4)
+    b = _model_billing(mid)
+    return float(b['display_input_usd']), float(b['display_output_usd'])
 
 
-def route(model, has_tools=False):
-    """返回上游请求使用的模型名。
+def real_prices(model):
+    """返回后台真实单价 (real_input_usd, real_output_usd)（$/1M tokens）。"""
+    mid = normalize(model)
+    if not mid:
+        return None
+    b = _model_billing(mid)
+    return float(b['real_input_usd']), float(b['real_output_usd'])
 
-    带 tools：归一化为目录标准 id，由渠道 #13 model_mapping 落到真实模型
-              （计费/日志按客户选的模型走，Claude/Gemini 在渠道侧映射到 luna）。
-    纯聊天：改写为「客户模型名 + -chat」别名，该别名只挂在渠道 #12 对话模型上。
-    非目录模型原样返回（管理员直调真名不拦截）。
+
+def display_model_ratio(model):
+    """前台展示输入倍率（new-api 定义：$2/1M = 1）。"""
+    p = display_prices(model)
+    return round(p[0] / 2.0, 6) if p else None
+
+
+def display_completion_ratio(model):
+    """前台展示输出/输入倍率。"""
+    p = display_prices(model)
+    return round(p[1] / p[0], 6) if p and p[0] > 0 else None
+
+
+def real_model_ratio(model):
+    """后台真实扣费输入倍率（下发给 new-api 实际计费）。"""
+    p = real_prices(model)
+    return round(p[0] / 2.0, 6) if p else None
+
+
+def real_completion_ratio(model):
+    """后台真实扣费输出/输入倍率（下发给 new-api 实际计费）。"""
+    p = real_prices(model)
+    return round(p[1] / p[0], 6) if p and p[0] > 0 else None
+
+
+# 用户端默认 model_ratio / completion_ratio 恒为前台展示倍率（绝不暴露后台真实倍率）
+model_ratio = display_model_ratio
+completion_ratio = display_completion_ratio
+
+
+def token_scale(model):
+    """返回用户端展示 Token 换算系数 (scale_in, scale_out)。"""
+    mid = normalize(model) or _INTERNAL_ALIAS_TO_ID.get(model or '')
+    if not mid:
+        return 1.0, 1.0
+    d_in, d_out = display_prices(mid)
+    r_in, r_out = real_prices(mid)
+    s_in = (r_in / d_in) if d_in > 0 else 1.0
+    s_out = (r_out / d_out) if d_out > 0 else 1.0
+    return s_in, s_out
+
+
+def token_scale_from_logged_ratios(model, logged_model_ratio, logged_completion_ratio=None):
+    """根据日志 other 中记录的「当时实际扣费倍率」反推精确缩放系数。"""
+    mid = normalize(model) or _INTERNAL_ALIAS_TO_ID.get(model or '')
+    if not mid:
+        return 1.0, 1.0
+    try:
+        lmr = float(logged_model_ratio)
+    except (TypeError, ValueError):
+        return token_scale(mid)
+    if lmr <= 0:
+        return token_scale(mid)
+    d_mr = display_model_ratio(mid)
+    d_cr = display_completion_ratio(mid)
+    if not d_mr or not d_cr:
+        return 1.0, 1.0
+    try:
+        lcr = float(logged_completion_ratio) if logged_completion_ratio is not None else d_cr
+        if lcr <= 0:
+            lcr = d_cr
+    except (TypeError, ValueError):
+        lcr = d_cr
+    s_in = lmr / d_mr
+    s_out = (lmr * lcr) / (d_mr * d_cr)
+    return s_in, s_out
+
+
+def _backend_model(m, backend):
+    if backend == 'chat':
+        return m['chat_target']
+    if backend == 'antigravity':
+        return m['ag_target']
+    return m['id']  # 裸名：GPT 走 #13；Claude/Gemini 走 #14(priority=10) 自动回落 #13(priority=0)
+
+
+def route_candidates(model, has_tools=False):
+    """返回有序的候选上游路由链 [(backend, upstream_model), ...]。
+
+    与线上三渠道精确配合（不分游乐场与自配客户端）：
+      - 渠道 #12（对话模型）：`<id>-chat` 别名，承接纯聊天（无 tools）
+      - 渠道 #13（ChatGPT Plus, priority=0）：9 GPT 1:1 裸名 + 7 Claude/Gemini 兜底 luna
+      - 渠道 #14（反重力Antigravity, priority=10）：7 Claude/Gemini 裸名（天然优先于 #13）
+        + 16 个 `<id>-ag` 别名（用于 GPT 额度耗尽切反重力 / 强制优先 Gemini）
     """
     mid = normalize(model)
     if not mid:
-        return model
+        return [('passthrough', model)]
+
     m = _BY_ID[mid]
-    return m['id'] if has_tools else m['chat_target']
+    vendor = m['vendor']
+    rc = routing_config()
+    ag_on = bool(rc.get('antigravity_enabled', True))
+    prefer_gemini = bool(rc.get('prefer_gemini', True))
+    auto_failover = bool(rc.get('auto_failover', True))
+
+    result = []
+    if not has_tools:
+        chat_only = bool(rc.get('chat_only_use_chat_channel', True))
+        chat_pref_ag = bool(rc.get('chat_prefer_gemini', False))
+        gem_chat_ag = bool(rc.get('gemini_chat_use_antigravity', False))
+        if ag_on and (chat_pref_ag or (vendor == 'Google' and gem_chat_ag)):
+            # 优先反重力：先 -ag，失败走对话 #12，再兜底裸名（#14/#13）
+            order = ['antigravity', 'chat', 'codex']
+        elif chat_only:
+            # 默认纯聊天先走对话渠道 #12(-chat)；故障时优先反重力(-ag)，再兜底裸名
+            order = ['chat', 'antigravity', 'codex'] if ag_on else ['chat', 'codex']
+        else:
+            order = ['antigravity', 'codex', 'chat'] if (ag_on and prefer_gemini) else ['codex', 'chat']
+        for b in order:
+            result.append((b, _backend_model(m, b)))
+    else:
+        if vendor == 'OpenAI':
+            if ag_on and bool(rc.get('gpt_prefer_gemini', False)):
+                # 管理员选择 GPT 也直接优先 Gemini 额度：先 #14(-ag)，失败回落 #13 真实 GPT
+                result = [('antigravity', m['ag_target']), ('codex', m['id'])]
+            elif ag_on:
+                # 默认：先 #13 真实 ChatGPT Plus 9 模型，额度耗尽自动切 #14(-ag) 反重力兜底
+                result = [('codex', m['id']), ('antigravity', m['ag_target'])]
+            else:
+                result = [('codex', m['id'])]
+        elif vendor == 'Anthropic':
+            claude_pref = rc.get('claude_tool_backend', 'antigravity')
+            if ag_on and (prefer_gemini or claude_pref == 'antigravity'):
+                # 裸名直接命中渠道 #14(priority=10) 且 new-api 内置兜底 #13(priority=0)；
+                # 若 #14 侧已挂 -ag 也可再试 -ag 兜底
+                result = [('antigravity', m['id']), ('antigravity_alias', m['ag_target'])]
+            elif ag_on:
+                result = [('codex', m['id']), ('antigravity', m['ag_target'])]
+            else:
+                result = [('codex', m['id'])]
+        else:  # Google / Gemini
+            if ag_on:
+                # 裸名直接命中渠道 #14(priority=10)，new-api 内置兜底 #13(priority=0)
+                result = [('antigravity', m['id']), ('antigravity_alias', m['ag_target'])]
+            else:
+                result = [('codex', m['id'])]
+
+    # 按 upstream_model 去重
+    dedup = []
+    seen_models = set()
+    for b, um in result:
+        if um in seen_models:
+            continue
+        seen_models.add(um)
+        dedup.append((b, um))
+    if not auto_failover and dedup:
+        return [dedup[0]]
+    return dedup
+
+
+def route(model, has_tools=False):
+    """返回首选上游模型名（兼容既有调用）。"""
+    cands = route_candidates(model, has_tools=has_tools)
+    return cands[0][1] if cands else model
 
 
 def log_model_name(model):
     """日志/看板条目还原为客户可见名；内部模型返回 '--'。"""
     if not isinstance(model, str) or not model:
         return '--'
-    mid = normalize(model) or _CHAT_ALIAS_TO_ID.get(model)
+    mid = normalize(model) or _INTERNAL_ALIAS_TO_ID.get(model)
     return mid or '--'
 
 
 def pricing_item(model):
-    """生成 new-api /api/pricing 的单条记录（字段与上游保持同名）。"""
+    """生成用户端 /api/pricing 单条记录（始终使用前台展示低倍率）。"""
     mid = normalize(model)
     if not mid:
         return None
@@ -264,42 +310,75 @@ def pricing_item(model):
     return {
         'model_name': m['id'],
         'quota_type': 0,
-        'model_ratio': model_ratio(mid),
+        'model_ratio': display_model_ratio(mid),
         'model_price': -1,
-        'completion_ratio': completion_ratio(mid),
+        'completion_ratio': display_completion_ratio(mid),
         'owner_by': m['vendor'],
         'enable_groups': ['default'],
         'supported_endpoint_types': ['openai', 'anthropic', 'gemini'],
     }
 
 
-def channel_plan(codex_models=None, antigravity_models=None):
-    """给配置脚本用的目标渠道模型清单/映射（单一来源，避免脚本与网关漂移）。
+def display_ratio_tables():
+    """返回供 /api/ratio_config 覆盖的前台展示倍率表。"""
+    mr, cr = {}, {}
+    for m in MODELS:
+        mid = m['id']
+        mr[mid] = display_model_ratio(mid)
+        cr[mid] = display_completion_ratio(mid)
+    return mr, cr
 
-    codex_models: codex 渠道（#13）实际暴露的真实模型名集合（用于判断哪些映射可加）。
-    antigravity_models: 反重力渠道（#14）上游实际暴露的模型名集合（用于判断哪些可 1:1）。
-    返回 {'chat': {'models': [...], 'mapping': {...}},
-          'codex': {'models': [...], 'mapping': {...}},
-          'antigravity': {'models': [...], 'mapping': {...}}}
+
+def channel_plan(codex_models=None, antigravity_models=None):
+    """给配置脚本用的三渠道目标模型清单/映射（单一来源，避免脚本与网关漂移）。
+
+    返回：
+      {
+        'chat':        {'models': [...16个-chat], 'mapping': {...}},
+        'codex':       {'models': [...16个裸名],   'mapping': {...7个Claude/Gemini→luna}},
+        'antigravity': {'models': [...7个Claude/Gemini裸名 + 16个-ag], 'mapping': {...}},
+      }
     """
+    rc = routing_config()
+    claude_codex_target = rc.get('claude_codex_target') or 'gpt-5.6-luna'
+    ag_targets = rc.get('antigravity_targets') or {}
+
     chat_models, chat_mapping = [], {}
     codex_models_out, codex_mapping = [], {}
-    ag_models_out, ag_mapping = [], {}
+    ag_models, ag_mapping = [], {}
+
     for m in MODELS:
+        mid = m['id']
+        # 1. 对话渠道（#12）：16 个 -chat 别名
         if m['chat_target'] not in chat_models:
             chat_models.append(m['chat_target'])
         chat_mapping[m['chat_target']] = m.get('chat_upstream') or m['target']
-        # codex 渠道（#13）只挂 GPT；Claude/Gemini 改走反重力渠道（#14）
-        if m['vendor'] == 'OpenAI':
-            if m['id'] not in codex_models_out:
-                codex_models_out.append(m['id'])
-            if m['target'] != m['id']:
-                codex_mapping[m['id']] = m['target']
+
+        # 2. ChatGPT Plus / Codex 渠道（#13, priority=0）：9 GPT 1:1 + 7 Claude/Gemini 兜底 luna
+        if mid not in codex_models_out:
+            codex_models_out.append(mid)
+        if m['vendor'] != 'OpenAI':
+            codex_mapping[mid] = claude_codex_target
+
+        # 3. 反重力渠道（#14, priority=10）：
+        #    - 7 个 Claude/Gemini 裸名（优先承接 with-tools）
+        #    - 16 个 -ag 别名（承接 GPT 额度耗尽自动兜底 & 强制优先 Gemini）
+        if m['vendor'] == 'Google':
+            ag_up = ag_targets.get(mid) or m['ag_upstream']
+        elif m['vendor'] == 'Anthropic':
+            ag_up = ag_targets.get('claude_fallback') or m['ag_upstream']
         else:
-            if m['id'] not in ag_models_out:
-                ag_models_out.append(m['id'])
-            if m['target'] != m['id']:
-                ag_mapping[m['id']] = m['target']
+            ag_up = ag_targets.get('gpt_fallback') or m['ag_upstream']
+
+        if m['vendor'] != 'OpenAI':
+            if mid not in ag_models:
+                ag_models.append(mid)
+            if ag_up != mid:
+                ag_mapping[mid] = ag_up
+        if m['ag_target'] not in ag_models:
+            ag_models.append(m['ag_target'])
+        ag_mapping[m['ag_target']] = ag_up
+
     if codex_models is not None:
         codex_mapping = {k: v for k, v in codex_mapping.items() if v in codex_models}
     if antigravity_models is not None:
@@ -307,5 +386,5 @@ def channel_plan(codex_models=None, antigravity_models=None):
     return {
         'chat': {'models': chat_models, 'mapping': chat_mapping},
         'codex': {'models': codex_models_out, 'mapping': codex_mapping},
-        'antigravity': {'models': ag_models_out, 'mapping': ag_mapping},
+        'antigravity': {'models': ag_models, 'mapping': ag_mapping},
     }

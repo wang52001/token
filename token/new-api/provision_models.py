@@ -13,17 +13,21 @@
 
 账号默认 wjw，可用 NEWAPI_ADMIN_USER 覆盖；本机代理抖动可设 NEWAPI_NO_PROXY=1。
 
-线上渠道实况（2026-12-12 核实）：
-  · 对话模型(id=12)：真实模型带 openai/ 前缀，-chat 别名映射 openai/<chat_upstream>
+线上三渠道结构（2026-12-12 定案）：
+  · 对话模型(id=12)：真实模型带 openai/ 前缀，16 个 -chat 别名映射 openai/<chat_upstream>
     （6.3-astra/6.2-astra → openai/gpt-6-astra，6.1-terra → openai/gpt-5.6-terra，
      其余 6 GPT 直连对应 openai/ 模型，Claude/Gemini → openai/gpt-5.6-luna）
-  · 全部真实模型codex(id=13)：裸名，9 个真实 GPT 模型 1:1 直连，Claude/Gemini → gpt-5.6-luna
+  · 全部真实模型codex(id=13)：真实 ChatGPT Plus，9 个真实 GPT 模型 1:1 直连；Claude/Gemini → gpt-5.6-luna
+  · 反重力渠道（可选，名称含「反重力」或「antigravity」）：16 个 -ag 别名，Gemini 3 档直连真实 Gemini，
+    Claude/GPT 兜底映射到 runtime_policy.json 指定的反重力 Gemini 模型
 
 下发内容：
   1. 对话渠道：收敛为 16 个 -chat 别名（保留上游 vendor/ 真实模型，清理失效 -chat 与裸名残留）
   2. codex 渠道：收敛为 16 个客户可见名（9 GPT 1:1 直连不写映射；7 Claude/Gemini → gpt-5.6-luna；清理已下架旧名）
-  3. 倍率（ModelRatio/CompletionRatio）：按目录 $/1M 价格换算，别名同价（幂等可重复执行）
-  4. 限模令牌：收敛为 32 个名字（16 展示名 + 16 对话别名），删掉旧模型名
+  3. 反重力渠道（若已在后台创建）：收敛为 16 个 -ag 别名及对应 Gemini 映射（未建则跳过提示）
+  4. 后台真实倍率（ModelRatio/CompletionRatio）：按 runtime_policy.json 中的「后台真实价」换算，
+     同时写入 48 名（16 裸名 + 16 -chat + 16 -ag）；前台低倍率与 Token 换算由网关层负责
+  5. 限模令牌：收敛为 48 个名字（16 展示名 + 16 对话别名 + 16 反重力别名），删掉旧模型名
 """
 
 import json
@@ -40,7 +44,7 @@ PASS = os.environ.get('NEWAPI_ADMIN_PASS', '')
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gateway'))
 from user_side.model_policy import (  # noqa: E402
-    all_models, public_ids, model_ratio, completion_ratio,
+    all_models, public_ids, real_model_ratio, real_completion_ratio, channel_plan,
 )
 
 # 已下架的历史目录名（用于幂等清理渠道里的旧名与旧映射）
@@ -112,9 +116,10 @@ def items_of(payload):
     return d if isinstance(d, list) else []
 
 
-def find_channel(channels, keyword):
+def find_channel(channels, *keywords):
     for c in channels:
-        if keyword in (c.get('name') or ''):
+        name = (c.get('name') or '').lower()
+        if any(kw.lower() in name for kw in keywords):
             return c
     return None
 
@@ -152,16 +157,14 @@ def merge_mapping(old_json, mapping, drop_keys=None):
 
 def build_chat_plan(old_models, old_mapping_json):
     """对话渠道：16 个 -chat 别名 → openai/<chat_upstream>，清理失效别名与裸名。"""
-    models, mapping = [], {}
-    for m in all_models():
-        models.append(m['chat_target'])
-        upstream = m.get('chat_upstream') or m['target']
-        mapping[m['chat_target']] = CHAT_PREFIX + upstream
+    plan = channel_plan()['chat']
+    models = list(plan['models'])
+    mapping = {k: CHAT_PREFIX + v for k, v in plan['mapping'].items()}
     keep_chat = set(models)
     public_set = set(public_ids())
     drop = set(RETIRED_MODELS) | public_set
     for m in as_models(old_models):
-        if m.endswith('-chat') and m not in keep_chat:
+        if (m.endswith('-chat') and m not in keep_chat) or m.endswith('-ag'):
             drop.add(m)
     try:
         old_map = json.loads(old_mapping_json) if old_mapping_json else {}
@@ -169,25 +172,20 @@ def build_chat_plan(old_models, old_mapping_json):
         old_map = {}
     if isinstance(old_map, dict):
         for k in old_map:
-            if (k.endswith('-chat') and k not in keep_chat) or k in drop:
+            if (k.endswith('-chat') and k not in keep_chat) or k.endswith('-ag') or k in drop:
                 drop.add(k)
     return models, mapping, drop
 
 
 def build_codex_plan(old_models, old_mapping_json):
     """codex 渠道：16 个客户可见名（9 GPT 1:1 直连；Claude/Gemini → gpt-5.6-luna）。"""
-    models, mapping = [], {}
-    direct_ids = set()
-    for m in all_models():
-        mid = m['id']
-        models.append(mid)
-        if m['target'] == mid:
-            direct_ids.add(mid)  # 9 个真实 GPT，1:1 直连，不得留映射
-        else:
-            mapping[mid] = m['target']  # Claude/Gemini → luna
+    plan = channel_plan()['codex']
+    models = list(plan['models'])
+    mapping = dict(plan['mapping'])
+    direct_ids = {m['id'] for m in all_models() if m['vendor'] == 'OpenAI'}
     drop_models = set(RETIRED_MODELS)
     for m in as_models(old_models):
-        if m.endswith('-chat'):
+        if m.endswith('-chat') or m.endswith('-ag'):
             drop_models.add(m)
     # 清理已下架旧名 + 直连 GPT 的残留映射
     drop_map_keys = set(drop_models) | direct_ids
@@ -197,9 +195,35 @@ def build_codex_plan(old_models, old_mapping_json):
         old_map = {}
     if isinstance(old_map, dict):
         for k in old_map:
-            if k.endswith('-chat') or k in RETIRED_MODELS:
+            if k.endswith('-chat') or k.endswith('-ag') or k in RETIRED_MODELS:
                 drop_map_keys.add(k)
     return models, mapping, drop_models, drop_map_keys
+
+
+def build_antigravity_plan(old_models, old_mapping_json):
+    """反重力渠道（#14, priority=10）：
+    - 保留 7 个 Claude/Gemini 裸名（天然优先于 #13 priority=0）
+    - 写入 16 个 -ag 别名（用于 GPT 额度耗尽切反重力 & 强制优先 Gemini）
+    - 禁止挂载 GPT 裸名，防止高优先级抢走 #13 ChatGPT Plus 9 真模型流量
+    """
+    plan = channel_plan()['antigravity']
+    models = list(plan['models'])
+    mapping = dict(plan['mapping'])
+    keep_ag = set(models)
+    gpt_bare = {m['id'] for m in all_models() if m['vendor'] == 'OpenAI'}
+    drop = set(RETIRED_MODELS) | gpt_bare
+    for m in as_models(old_models):
+        if (m.endswith('-ag') and m not in keep_ag) or m.endswith('-chat'):
+            drop.add(m)
+    try:
+        old_map = json.loads(old_mapping_json) if old_mapping_json else {}
+    except Exception:
+        old_map = {}
+    if isinstance(old_map, dict):
+        for k in old_map:
+            if (k.endswith('-ag') and k not in keep_ag) or k.endswith('-chat') or k in drop:
+                drop.add(k)
+    return models, mapping, drop
 
 
 # 渠道 PUT 白名单：列表接口带只读/嵌套字段（channel_info、used_quota…），
@@ -257,11 +281,12 @@ def update_ratios():
             pass
     for m in all_models():
         mid = m['id']
-        ratios[mid] = model_ratio(mid)
-        comps[mid] = completion_ratio(mid)
-        alias = m['chat_target']  # 对话别名与主模型同价
-        ratios[alias] = model_ratio(mid)
-        comps[alias] = completion_ratio(mid)
+        r_mr = real_model_ratio(mid)
+        r_cr = real_completion_ratio(mid)
+        # 后台 new-api 按真实倍率计费，三条渠道别名（裸名 / -chat / -ag）统一同价
+        for name in (mid, m['chat_target'], m['ag_target']):
+            ratios[name] = r_mr
+            comps[name] = r_cr
     ok = True
     for key, val in (('ModelRatio', ratios), ('CompletionRatio', comps)):
         if CMD == 'dry':
@@ -275,7 +300,7 @@ def update_ratios():
 
 
 def update_tokens(allowed):
-    """所有启用限模的令牌收敛到新目录（32 名）；不限模令牌不动。"""
+    """所有启用限模的令牌收敛到新目录（48 名：16 展示名 + 16 -chat + 16 -ag）；不限模令牌不动。"""
     print('-- 令牌限模')
     st, b = req('GET', '/api/token/?p=1&page_size=200')
     if st != 200:
@@ -314,6 +339,7 @@ def main():
     channels = [c for c in items_of(b) if isinstance(c, dict)]
     chat_ch = find_channel(channels, '对话模型')
     codex_ch = find_channel(channels, '全部真实模型codex')
+    ag_ch = find_channel(channels, '反重力', 'antigravity')
     if not chat_ch or not codex_ch:
         print('未找到渠道：对话模型=%s 全部真实模型codex=%s' %
               (bool(chat_ch), bool(codex_ch)))
@@ -324,17 +350,26 @@ def main():
         chat_ch.get('models'), chat_ch.get('model_mapping'))
     codex_new, codex_mapping, codex_drop, codex_drop_map = build_codex_plan(
         codex_ch.get('models'), codex_ch.get('model_mapping'))
-    allowed = list(public_ids()) + chat_models  # 16 展示名 + 16 对话别名
+    ag_plan = channel_plan()['antigravity']
+    allowed = list(public_ids()) + chat_models + list(ag_plan['models'])  # 48 名
 
-    print('== 1/4 对话模型渠道')
+    print('== 1/5 对话模型渠道')
     update_channel(chat_ch, chat_models, chat_mapping, '对话模型',
                    drop_models=chat_drop, drop_map_keys=chat_drop)
-    print('== 2/4 全部真实模型codex 渠道')
+    print('== 2/5 全部真实模型codex 渠道')
     update_channel(codex_ch, codex_new, codex_mapping, '全部真实模型codex',
                    drop_models=codex_drop, drop_map_keys=codex_drop_map)
-    print('== 3/4 费率')
+    print('== 3/5 反重力 Gemini 渠道（可选）')
+    if ag_ch:
+        ag_models, ag_mapping, ag_drop = build_antigravity_plan(
+            ag_ch.get('models'), ag_ch.get('model_mapping'))
+        update_channel(ag_ch, ag_models, ag_mapping, '反重力',
+                       drop_models=ag_drop, drop_map_keys=ag_drop)
+    else:
+        print('   未检测到名称含「反重力 / antigravity」的渠道，已跳过（接好渠道后再跑本脚本即可）')
+    print('== 4/5 后台真实费率（来自 runtime_policy.json）')
     update_ratios()
-    print('== 4/4 令牌限模（%d 个名字）' % len(allowed))
+    print('== 5/5 令牌限模（%d 个名字）' % len(allowed))
     update_tokens(allowed)
 
     print('完成（%s）。' % ('dry 只读，确认无误后用 run 下发' if CMD == 'dry' else '已下发'))

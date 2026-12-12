@@ -170,6 +170,7 @@ for m, p in [
     ('GET', '/console/models'), ('GET', '/console/performance'),
     ('GET', '/console/audit'), ('GET', '/console/authz'),
     ('GET', '/system-settings'), ('GET', '/admin'),
+    ('GET', '/gw-admin'), ('GET', '/gw-admin/console'), ('GET', '/gw-admin/policy'),
 ]:
     check('user', f'{m} {p}', up.resolve(m, p)[0], None)
 
@@ -488,6 +489,182 @@ for _raw, _want in [
     (b'not json', False),
 ]:
     check('balance', '识别余额错误 %s' % _raw[:32], us.is_balance_error(_raw), _want)
+
+# ── 三渠道路由 + 反重力切换 + 前后台双价 Token 缩放与账单对齐 ──────────
+import tempfile as _tf
+import policy_store as _ps
+
+_orig_policy_file = us.config.RUNTIME_POLICY_FILE
+_tmp_policy = os.path.join(_tf.gettempdir(), 'test_runtime_policy_gw.json')
+try:
+    us.config.RUNTIME_POLICY_FILE = _tmp_policy
+    _ps.invalidate()
+
+    # 1) 关闭反重力：纯聊天走 #12(-chat)，带 tools GPT 走 #13，Claude 走 #13(luna)
+    _p_def = _ps.default_policy()
+    _p_def['routing']['antigravity_enabled'] = False
+    _ps.save(_p_def)
+    check('route3', '关反重力纯聊天走 chat', _pol.route_candidates('gpt-6.3-astra', False)[0],
+          ('chat', 'gpt-6.3-astra-chat'))
+    check('route3', '关反重力 GPT 带工具走 codex', _pol.route_candidates('gpt-6.3-astra', True),
+          [('codex', 'gpt-6.3-astra')])
+    check('route3', '关反重力 Claude 带工具走 codex', _pol.route_candidates('claude-opus-5-5', True),
+          [('codex', 'claude-opus-5-5')])
+    # 修复验证：/v1/chat/completions 自配客户端带 tools 不得删除 tools，且走工具渠道
+    _rc_tools = us.rewrite_body('/v1/chat/completions', _json.dumps({
+        'model': 'gpt-6.3-astra',
+        'tools': [{'type': 'function', 'function': {'name': 'run'}}],
+        'messages': [{'role': 'user', 'content': 'check'}],
+    }).encode(), inject=True)
+    _rc_tools_obj = _json.loads(_rc_tools[1])
+    check('route3', 'chat/completions 带 tools 保留 tools',
+          isinstance(_rc_tools_obj.get('tools'), list) and len(_rc_tools_obj['tools']) == 1, True)
+    check('route3', 'chat/completions 带 tools 走 #13 裸名',
+          _rc_tools_obj['model'], 'gpt-6.3-astra')
+    # /v1beta 带 tools 同样保留 tools
+    _rg_tools = us.rewrite_body('/v1beta/models/gemini-4-neon:generateContent', _json.dumps({
+        'tools': [{'functionDeclarations': [{'name': 'f'}]}],
+        'contents': [{'role': 'user', 'parts': [{'text': 'hi'}]}],
+    }).encode(), inject=True)
+    check('route3', 'gemini 带 tools 保留 tools',
+          isinstance(_json.loads(_rg_tools[1]).get('tools'), list), True)
+
+    # 2) 默认开启反重力（渠道 #14 priority=10 已上线）+ prefer_gemini=True：
+    #    - Gemini/Claude 带 tools 直接走裸名命中渠道 #14(priority=10)，且保留 -ag 兜底
+    #    - GPT 带 tools 优先 codex(#13 9真模型)，ChatGPT 额度用完兜底 antigravity(-ag)
+    #    - 纯聊天仍优先对话渠道 #12(-chat)，故障优先兜底 antigravity(-ag)
+    _p_ag = _ps.default_policy()
+    _ps.save(_p_ag)
+    check('route3', '反重力开启 Gemini 工具走 #14 优先', _pol.route_candidates('gemini-4-neon', True),
+          [('antigravity', 'gemini-4-neon'), ('antigravity_alias', 'gemini-4-neon-ag')])
+    check('route3', '反重力+优先Gemini Claude 工具走 #14 优先', _pol.route_candidates('claude-opus-5-5', True),
+          [('antigravity', 'claude-opus-5-5'), ('antigravity_alias', 'claude-opus-5-5-ag')])
+    check('route3', '反重力开启 GPT 工具先 Plus 后 ag 兜底', _pol.route_candidates('gpt-6.3-astra', True),
+          [('codex', 'gpt-6.3-astra'), ('antigravity', 'gpt-6.3-astra-ag')])
+    check('route3', '反重力开启 纯聊天先对话后优先 ag', _pol.route_candidates('gpt-6.3-astra', False),
+          [('chat', 'gpt-6.3-astra-chat'), ('antigravity', 'gpt-6.3-astra-ag'), ('codex', 'gpt-6.3-astra')])
+    check('route3', '日志还原 -ag 别名防泄露', _pol.log_model_name('gpt-6.3-astra-ag'), 'gpt-6.3-astra')
+
+    # 3) prefer_gemini=False + claude_tool_backend=codex：Claude 先裸名，失败兜底 -ag
+    _p_ag['routing']['prefer_gemini'] = False
+    _p_ag['routing']['claude_tool_backend'] = 'codex'
+    _ps.save(_p_ag)
+    check('route3', 'Claude 先 codex 后 ag 兜底', _pol.route_candidates('claude-opus-5-5', True),
+          [('codex', 'claude-opus-5-5'), ('antigravity', 'claude-opus-5-5-ag')])
+
+    # 4) gpt_prefer_gemini=True & chat_prefer_gemini=True：全部优先反重力 Gemini
+    _p_ag['routing']['gpt_prefer_gemini'] = True
+    _p_ag['routing']['chat_prefer_gemini'] = True
+    _ps.save(_p_ag)
+    check('route3', 'GPT 优先 Gemini', _pol.route_candidates('gpt-6.3-astra', True)[0],
+          ('antigravity', 'gpt-6.3-astra-ag'))
+    check('route3', '纯聊天优先 Gemini', _pol.route_candidates('gpt-6.3-astra', False)[0],
+          ('antigravity', 'gpt-6.3-astra-ag'))
+
+    # 5) 跨渠道兜底错误识别（上游 429/503/额度耗尽触发；客户自身余额不足不误切）
+    check('failover', '429 触发兜底', us.is_failover_error(429, b'{"error":{"message":"rate limit"}}'), True)
+    check('failover', '503 无可用渠道触发兜底',
+          us.is_failover_error(503, b'{"error":{"message":"No available channel"}}'), True)
+    check('failover', '客户自身余额不足不跨渠道切',
+          us.is_failover_error(403, b'{"error":{"code":"insufficient_user_quota","message":"\xe7\x94\xa8\xe6\x88\xb7\xe9\xa2\x9d\xe5\xba\xa6\xe4\xb8\x8d\xe8\xb6\xb3"}}'),
+          False)
+
+    # 6) 前台 10 元/1M vs 后台 50 元/1M（5x）精确 Token 缩放与账单一致性验算
+    _p_bill = _ps.default_policy()
+    _rate = 7.3
+    _p_bill['billing']['usd_exchange_rate'] = _rate
+    _p_bill['billing']['models']['gpt-6.3-astra'] = {
+        'display_input_usd': round(10.0 / _rate, 6),
+        'display_output_usd': round(10.0 / _rate, 6),
+        'real_input_usd': round(50.0 / _rate, 6),
+        'real_output_usd': round(50.0 / _rate, 6),
+    }
+    _ps.save(_p_bill)
+    _si, _so = _pol.token_scale('gpt-6.3-astra')
+    check('billing', '10元前台 vs 50元后台 = 5x', (round(_si, 2), round(_so, 2)), (5.0, 5.0))
+    # /api/pricing 返回前台低倍率，不暴露后台真实倍率
+    _pr_out = _json.loads(us.filter_model_listing('/api/pricing', _json.dumps({'data': []}).encode()))
+    _pr_63 = [x for x in _pr_out['data'] if x['model_name'] == 'gpt-6.3-astra'][0]
+    check('billing', 'pricing 为前台低倍率', _pr_63['model_ratio'], _pol.display_model_ratio('gpt-6.3-astra'))
+    check('billing', 'pricing < 后台真实倍率', _pr_63['model_ratio'] < _pol.real_model_ratio('gpt-6.3-astra'), True)
+    # 实时非流式 Chat usage 缩放
+    _chat_resp = _json.dumps({
+        'model': 'gemini-4-neon',
+        'choices': [{'message': {'role': 'assistant', 'content': 'ok'}}],
+        'usage': {'prompt_tokens': 10000, 'completion_tokens': 2000, 'total_tokens': 12000},
+    }).encode()
+    _chat_out = _json.loads(us.restore_model_json(_chat_resp, 'gpt-6.3-astra'))
+    check('billing', '非流式 model 恢复防泄露', _chat_out['model'], 'gpt-6.3-astra')
+    check('billing', '非流式 usage 5x 缩放', _chat_out['usage'],
+          {'prompt_tokens': 50000, 'completion_tokens': 10000, 'total_tokens': 60000})
+    # 实时 SSE 末帧 usage 缩放
+    _sse_line = b'data: ' + _json.dumps({
+        'model': 'gemini-4-neon', 'choices': [],
+        'usage': {'prompt_tokens': 1000, 'completion_tokens': 400, 'total_tokens': 1400},
+    }).encode()
+    _sse_out = _json.loads(us._scrub_sse_line(_sse_line, restore_model='gpt-6.3-astra')[6:])
+    check('billing', 'SSE usage 5x 缩放', _sse_out['usage']['total_tokens'], 7000)
+    # Gemini usageMetadata 缩放
+    _gem_resp = _json.dumps({
+        'candidates': [], 'usageMetadata': {
+            'promptTokenCount': 1000, 'candidatesTokenCount': 500, 'totalTokenCount': 1500
+        }
+    }).encode()
+    _gem_out = _json.loads(us.restore_model_json(_gem_resp, 'gpt-6.3-astra'))
+    check('billing', 'Gemini usageMetadata 5x 缩放',
+          (_gem_out['usageMetadata']['promptTokenCount'],
+           _gem_out['usageMetadata']['candidatesTokenCount'],
+           _gem_out['usageMetadata']['totalTokenCount']),
+          (5000, 2500, 7500))
+    # 使用日志：保留真实 quota，按 historical other.model_ratio 缩放 token，并改写 other 倍率+去泄露键
+    _real_mr = _pol.real_model_ratio('gpt-6.3-astra')
+    _real_quota = int(round((10000 + 2000) * _real_mr))  # 后台真实扣费
+    _log_scaled_in = _json.dumps({'data': {'items': [{
+        'model_name': 'gpt-6.3-astra-ag',
+        'prompt_tokens': 10000,
+        'completion_tokens': 2000,
+        'quota': _real_quota,
+        'other': _json.dumps({
+            'model_ratio': _real_mr,
+            'completion_ratio': 1.0,
+            'actual_model': 'gemini-4-neon',
+            'channel_name': '反重力',
+        }),
+    }]}}).encode()
+    _log_scaled_out = _json.loads(us.mask_log_models(_log_scaled_in))['data']['items'][0]
+    _other_out = _json.loads(_log_scaled_out['other'])
+    check('billing', '日志 model 还原 -ag', _log_scaled_out['model_name'], 'gpt-6.3-astra')
+    check('billing', '日志 quota 保持真实扣费', _log_scaled_out['quota'], _real_quota)
+    check('billing', '日志 token 5x 缩放',
+          (_log_scaled_out['prompt_tokens'], _log_scaled_out['completion_tokens']), (50000, 10000))
+    check('billing', '日志 other 改为前台低倍率',
+          _other_out['model_ratio'], _pol.display_model_ratio('gpt-6.3-astra'))
+    check('billing', '日志 other 清除渠道/真模型泄露字段',
+          'actual_model' not in _other_out and 'channel_name' not in _other_out, True)
+    # 账单公式精确验算：展示 token × 前台展示倍率 == 真实 quota
+    _recomputed_quota = int(round(
+        (_log_scaled_out['prompt_tokens'] + _log_scaled_out['completion_tokens'])
+        * _other_out['model_ratio']))
+    check('billing', '展示Token×展示价 == 实际扣费金额', abs(_recomputed_quota - _real_quota) <= 1, True)
+    # 看板：缩放 token_used + 合并同时间桶内 -chat / 裸名 / -ag 三条为一条
+    _dash_multi = _json.dumps({'data': [
+        {'created_at': 1700000000, 'model_name': 'gpt-6.3-astra', 'quota': 1000, 'token_used': 200, 'count': 1},
+        {'created_at': 1700000000, 'model_name': 'gpt-6.3-astra-chat', 'quota': 2000, 'token_used': 400, 'count': 2},
+        {'created_at': 1700000000, 'model_name': 'gpt-6.3-astra-ag', 'quota': 3000, 'token_used': 600, 'count': 3},
+    ]}).encode()
+    _dash_m_out = _json.loads(us.filter_dashboard_models(_dash_multi))['data']
+    check('billing', '看板多渠道同时间桶合并为 1 条', len(_dash_m_out), 1)
+    check('billing', '看板合并后 quota=6000 token=6000(5x) count=6',
+          (_dash_m_out[0]['model_name'], _dash_m_out[0]['quota'],
+           _dash_m_out[0]['token_used'], _dash_m_out[0]['count']),
+          ('gpt-6.3-astra', 6000, 6000, 6))
+finally:
+    us.config.RUNTIME_POLICY_FILE = _orig_policy_file
+    _ps.invalidate()
+    try:
+        os.remove(_tmp_policy)
+    except OSError:
+        pass
 
 # ── 结果 ─────────────────────────────────────────────────────────────
 total = len(FAIL)
