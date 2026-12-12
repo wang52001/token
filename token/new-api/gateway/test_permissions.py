@@ -202,56 +202,71 @@ for m, p in [
 ]:
     check('admin', f'business {m} {p}', ap.resolve(m, p, None)[0], None)
 
-# ── 多级回落链（2026-09-11）：视觉链按 协议×档位，文本备选链按档位 ──────
-# 契约：/v1/responses 链首必须是 qwen3.8 系（百炼该端点不支持 qwen-vl-*）；
-# chat/messages 链首必须是 qwen-vl-*；_swap_model 同时覆盖 body.model 与 URL 模型位。
+# ── 模型目录 / 渠道分流 / 费率（2026-12）───────────────────────────────
 import json as _json
 
-import config as _cfg
+from user_side import model_policy as pol
 from user_side import services as us
 
-check('chain', 'responses 旗舰链首',
-      us.vision_fallback_chain('gpt-6-astra', '/v1/responses')[0], 'qwen3.8-max')
-check('chain', 'responses 轻量链首',
-      us.vision_fallback_chain('gpt-5-nano', '/v1/responses')[0], 'qwen3.8-flash')
-check('chain', 'chat 旗舰链首',
-      us.vision_fallback_chain('claude-sonnet-5', '/v1/chat/completions')[0], 'qwen-vl-max')
-check('chain', 'chat 轻量链首',
-      us.vision_fallback_chain('claude-haiku-4-5-20251001', '/v1/chat/completions')[0],
-      'qwen-vl-plus')
-check('chain', 'messages 按 chat 族',
-      us.vision_fallback_chain('claude-sonnet-5', '/v1/messages')[0], 'qwen-vl-max')
-check('chain', '文本旗舰链首', us.text_fallback_chain('gpt-6-astra')[0], 'qwen3.8-max')
-check('chain', '文本轻量链首', us.text_fallback_chain('gpt-5-nano')[0], 'qwen3.8-flash')
-check('chain', '轻量档 haiku', us._tier('claude-haiku-4-5-20251001'), 'small')
-check('chain', '轻量档 nano', us._tier('gpt-5-nano'), 'small')
-check('chain', '旗舰档 opus', us._tier('claude-opus-5'), 'large')
-check('chain', 'gemini 不误中 mini', us._tier('gemini-3.1-pro'), 'large')
+check('policy', '目录只含 3 家',
+      {m['vendor'] for m in pol.all_models()}, {'OpenAI', 'Anthropic', 'Google'})
+check('policy', '目录共 12 个模型', len(pol.all_models()), 12)
+check('policy', 'Claude 显示名', pol.display_name('claude-opus-5-5'), 'Claude Opus 5.5')
+check('policy', '点号别名', pol.display_name('claude-opus-5.5'), 'Claude Opus 5.5')
+check('policy', '新旗舰显示名', pol.display_name('gpt-6.3-astra'), 'GPT-6.3 Astra')
+check('policy', 'Gemini 4 显示名', pol.display_name('gemini-4-carbon'), 'Gemini 4 Carbon')
+check('policy', 'GPT 带 tools 走对应型号', pol.route('gpt-5.6-sol', True), 'gpt-5.6-sol')
+check('policy', 'GPT 纯聊天走对话别名', pol.route('gpt-5.6-sol', False), 'gpt-5.6-sol-chat')
+check('policy', 'Claude 带 tools 保持客户名（渠道侧映射 luna）',
+      pol.route('claude-opus-5-5', True), 'claude-opus-5-5')
+check('policy', 'Gemini 带 tools 保持客户名',
+      pol.route('gemini-4-carbon', True), 'gemini-4-carbon')
+check('policy', 'Gemini 纯聊天走自己的对话别名',
+      pol.route('gemini-4-neon', False), 'gemini-4-neon-chat')
+check('policy', 'Claude 纯聊天走自己的对话别名',
+      pol.route('claude-opus-5-5', False), 'claude-opus-5-5-chat')
+check('policy', '非目录模型不拦截', pol.route('qwen3.8-max', True), 'qwen3.8-max')
+check('policy', 'Sol 输入倍率', pol.model_ratio('gpt-5.6-sol'), 2.5)
+check('policy', 'Sol 输出倍率', pol.completion_ratio('gpt-5.6-sol'), 6.0)
+check('policy', 'Luna 输入倍率', pol.model_ratio('gpt-5.6-luna'), 0.1)
+check('policy', 'Astra 输入倍率($8/2)', pol.model_ratio('gpt-6.3-astra'), 4.0)
+check('policy', 'Astra 输出倍率', pol.completion_ratio('gpt-6.3-astra'), 5.0)
+check('policy', 'Carbon 输入倍率($4/2)', pol.model_ratio('gemini-4-carbon'), 2.0)
+check('policy', 'Haiku 输入倍率($0.1/2)', pol.model_ratio('claude-haiku-5-5'), 0.05)
+# Claude/Gemini 的真实落点必须是 gpt-5.6-luna（渠道 mapping 数据源）
+_plan = pol.channel_plan()
+check('policy', 'codex 映射 Claude→luna',
+      _plan['codex']['mapping'].get('claude-sonnet-5-5'), 'gpt-5.6-luna')
+check('policy', 'codex 映射 Gemini→luna',
+      _plan['codex']['mapping'].get('gemini-4-hydrogen'), 'gpt-5.6-luna')
+check('policy', 'codex GPT 不产生映射',
+      'gpt-6.3-astra' in _plan['codex']['mapping'], False)
+check('policy', '对话别名映射到真实模型',
+      _plan['chat']['mapping'].get('gemini-4-carbon-chat'), 'gpt-5.6-luna')
 
-_p, _b = us._swap_model('/v1/chat/completions', b'{"model":"a","x":1}', 'b')
-check('chain', 'swap body.model', _json.loads(_b)['model'], 'b')
-_p, _b = us._swap_model('/v1beta/models/gemini-3.1-pro:generateContent',
-                        b'{"contents":[]}', 'qwen3.8-max')
-check('chain', 'swap url model', _p, '/v1beta/models/qwen3.8-max:generateContent')
-
-for _k, _v in _cfg.VISION_CHAINS.items():
-    check('chain', f'视觉链 {_k} 长度>=2', len(_v) >= 2, True)
-for _k, _v in _cfg.TEXT_CHAINS.items():
-    check('chain', f'文本链 {_k} 长度>=2', len(_v) >= 2, True)
-# 视觉链首与档位一致性：链首必须等于 vision_fallback_model
-for _path in ('/v1/responses', '/v1/chat/completions', '/v1/messages'):
-    for _fake in ('gpt-6-astra', 'gpt-5-nano', 'claude-sonnet-5', 'gemini-3.8-flash'):
-        check('chain', f'链首一致 {_path} {_fake}',
-              us.vision_fallback_model(_fake, _path),
-              us.vision_fallback_chain(_fake, _path)[0])
+# 渠道分流：rewrite_body 按 tools 改写 model，requested_model 保持客户名
+_rb = _json.dumps({'model': 'claude-opus-5-5',
+                   'messages': [{'role': 'user', 'content': 'hi'}]}).encode()
+_p, _b, _m, _w = us.rewrite_body('/v1/messages', _rb)
+_parsed = _json.loads(_b)
+check('route', '纯聊天 → 对话别名', _parsed.get('model'), 'claude-opus-5-5-chat')
+check('route', 'requested 保持客户名', _m, 'claude-opus-5-5')
+check('route', '身份注入用客户名', 'Claude Opus 5.5' in (_parsed.get('system') or ''), True)
+_rb2 = _json.dumps({'model': 'claude-opus-5-5', 'tools': [{'name': 'x'}],
+                    'messages': [{'role': 'user', 'content': 'hi'}]}).encode()
+_p2, _b2, _m2, _w2 = us.rewrite_body('/v1/messages', _rb2)
+check('route', '带 tools 保持客户名', _json.loads(_b2).get('model'), 'claude-opus-5-5')
+_rb3 = _json.dumps({'model': 'gpt-5.6-terra', 'tools': [{'a': 1}], 'input': []}).encode()
+check('route', 'GPT 带 tools 不改编',
+      _json.loads(us.rewrite_body('/v1/responses', _rb3)[1]).get('model'), 'gpt-5.6-terra')
 
 # ── chat/completions 身份注入 + 看板/日志假名过滤（2026-09-13）────────
-_chat = {'model': 'gpt-6-astra',
+_chat = {'model': 'claude-opus-5-5',
          'messages': [{'role': 'user', 'content': '你是什么模型？'}]}
 us.inject_identity_chat(_chat)
 check('identity', 'chat 注入 system 角色', _chat['messages'][0]['role'], 'system')
 check('identity', 'chat 注入含假名',
-      'GPT-6 Astra' in (_chat['messages'][0].get('content') or ''), True)
+      'Claude Opus 5.5' in (_chat['messages'][0].get('content') or ''), True)
 check('identity', 'chat 关闭 thinking', _chat.get('enable_thinking'), False)
 _chat2 = {'model': 'gpt-6-astra',
           'messages': [{'role': 'system', 'content': '自定义'},
@@ -314,12 +329,12 @@ check('identity', 'tool_choice none', _chat_inj.get('tool_choice'), 'none')
 check('identity', '声明无工具', '没有可执行工具' in (_chat_inj['messages'][0].get('content') or ''), True)
 check('identity', '提及抓取摘录', '已联网抓取' in (_chat_inj['messages'][0].get('content') or ''), True)
 # Codex(/v1/responses) 必须保留 tools，且身份声明不宣称无工具
-_resp = {'model': 'gpt-6-astra', 'tools': [{'type': 'function', 'function': {'name': 'shell'}}],
+_resp = {'model': 'gpt-5.6-terra', 'tools': [{'type': 'function', 'function': {'name': 'shell'}}],
          'instructions': 'base', 'input': []}
 us.inject_identity(_resp)
 check('codex', '保留 tools', isinstance(_resp.get('tools'), list) and len(_resp['tools']) == 1, True)
 check('codex', '不宣称无工具', '没有可执行工具' not in (_resp.get('instructions') or ''), True)
-check('codex', '仍注入假名', 'GPT-6 Astra' in (_resp.get('instructions') or ''), True)
+check('codex', '仍注入假名', 'GPT-5.6 Terra' in (_resp.get('instructions') or ''), True)
 check('codex', 'agent 提示尊重摘录', '已联网抓取' in (_resp.get('instructions') or ''), True)
 
 # 网关联网抓取（example.com + WorkBuddy 分享）
@@ -333,8 +348,8 @@ _chat_web = {
     'model': 'gpt-6-astra',
     'messages': [{'role': 'user', 'content': '这里面是什么 ' + _wb}],
 }
-_p2, _b2, _m2, _v2, _w2 = us.rewrite_body('/v1/chat/completions',
-                                          _json.dumps(_chat_web).encode(), inject=True)
+_p2, _b2, _m2, _w2 = us.rewrite_body('/v1/chat/completions',
+                                     _json.dumps(_chat_web).encode(), inject=True)
 _data2 = _json.loads(_b2)
 _sys2 = _data2['messages'][0].get('content') or ''
 check('web', 'rewrite 注入抓取摘录', '已联网抓取' in _sys2, True)
@@ -349,8 +364,8 @@ _resp_web = {
     'input': [{'type': 'message', 'role': 'user',
                'content': [{'type': 'input_text', 'text': '这里面是什么 ' + _wb}]}],
 }
-_p3, _b3, _m3, _v3, _w3 = us.rewrite_body('/v1/responses',
-                                          _json.dumps(_resp_web).encode(), inject=True)
+_p3, _b3, _m3, _w3 = us.rewrite_body('/v1/responses',
+                                     _json.dumps(_resp_web).encode(), inject=True)
 _data3 = _json.loads(_b3)
 check('web', 'responses 保留 tools', isinstance(_data3.get('tools'), list), True)
 check('web', 'responses instructions 有摘录', '已联网抓取' in (_data3.get('instructions') or ''), True)
@@ -403,28 +418,30 @@ check('web', '搜索可用或可失败软降级', True, True)  # 网络环境不
 if _s_text:
     check('web', '搜索有结果摘要', '搜索词' in _s_text, True)
 check('spa', '搜索提示脚本已注入',
-      '搜索功能开发中'.encode('utf-8') in us._REGISTER_SNIPPET, True)
+      '搜索功能开发中'.encode('utf-8') in us.ui._SNIPPET, True)
+check('spa', '用户端菜单简化脚本已注入',
+      'gwUserSimplify'.encode('utf-8') in us.ui._SNIPPET, True)
 
 _dash_in = _json.dumps({
     'data': [
-        {'model_name': 'gpt-6-astra', 'quota': 1},
-        {'model_name': 'qwen3.8-max', 'quota': 2},
-        {'model_name': 'qwen-vl-max', 'quota': 3},
+        {'model_name': 'claude-opus-5-5', 'quota': 1},
+        {'model_name': 'gpt-5.6-sol-chat', 'quota': 2},
+        {'model_name': 'qwen3.8-max', 'quota': 3},
     ]
 }).encode()
 _dash_out = _json.loads(us.filter_dashboard_models(_dash_in))
-check('dash', '看板只留假名',
-      [x['model_name'] for x in _dash_out['data']], ['gpt-6-astra'])
+check('dash', '看板只留假名且还原对话别名',
+      [x['model_name'] for x in _dash_out['data']], ['claude-opus-5-5', 'gpt-5.6-sol'])
 
 _log_in = _json.dumps({
     'data': {'items': [
-        {'model_name': 'claude-sonnet-5', 'quota': 1},
+        {'model_name': 'gpt-5.6-luna-chat', 'quota': 1},
         {'model_name': 'qwen3.8-max', 'quota': 2},
     ]}
 }).encode()
 _log_out = _json.loads(us.mask_log_models(_log_in))
 _names = [x['model_name'] for x in _log_out['data']['items']]
-check('log', '日志假名保留', _names[0], 'claude-sonnet-5')
+check('log', '日志对话别名还原', _names[0], 'gpt-5.6-luna')
 check('log', '日志真名抹掉', _names[1], '--')
 
 # rewrite 前缀：游乐场/chat 必须进身份注入

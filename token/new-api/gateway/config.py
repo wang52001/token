@@ -41,26 +41,10 @@ ADMIN_LOG_FILE = os.environ.get(
 
 # 管理端鉴权由上游 new-api 自身的管理员登录（JWT role>=10）把关。
 
-# ── 多级回落链（上游额度/限流/端点不支持时自动切换，用户端无感知）─────
-# 视觉链（带图请求）：按 协议族 × 假名档位（large=旗舰 / small=轻量）。
-# 依据 2026-09-11 百炼 compatible-mode 实测矩阵：
-#   /responses 端点不支持 qwen-vl-*（报 Unsupported model），qwen3.8 系在
-#   /responses 与 chat 两端点均原生多模态；chat 端点 qwen-vl-*/kimi-k3 亦可看图。
-VISION_CHAINS = {
-    'responses_large': ['qwen3.8-max', 'qwen3.7-plus', 'qwen3.8-flash'],
-    'responses_small': ['qwen3.8-flash', 'qwen3.7-plus', 'qwen3.8-max'],
-    'chat_large': ['qwen-vl-max', 'qwen3.8-max', 'qwen-vl-plus', 'qwen3.8-flash'],
-    'chat_small': ['qwen-vl-plus', 'qwen3.8-flash', 'qwen-vl-max', 'qwen3.8-max'],
-}
-# 文本备选链（无图请求）：首选映射在 new-api 渠道 model_mapping（网关不参与），
-# 这里只列备选——上游对首选返回额度/限流/模型级错误时按序切换。
-TEXT_CHAINS = {
-    'large': ['qwen3.8-max', 'qwen3-max', 'kimi-k3'],
-    'small': ['qwen3.8-flash', 'qwen3-coder-flash'],
-}
-# 链上全部模型都必须：① 在 default 组 abilities 有行（线上走"阿里云百炼-视觉"
-# 专用渠道承载，本机走 SQL 行）② 在 cc-* 令牌 model_limits 内——否则该跳被
-# new-api 拒绝后只会继续消耗链长。新增链模型时三处同步（此处+能力表+令牌）。
+# ── 上游渠道分工（用户端路由规则见 user_side/model_policy.py）────────
+# 对话模型：纯聊天（请求不带 tools）
+# 全部真实模型codex：带 tools 的客户端（Codex / Claude Code / 函数调用）
+# 具体模型清单、映射与费率不在网关硬编码，由 provision_models.py 下发到 new-api。
 
 # ── 各端对外"官网地址"（钉进 /api/status 的 server_address）────────────
 # 前端 CC Switch / Cherry Studio 等导入入口读取该值生成：
