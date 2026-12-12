@@ -21,33 +21,19 @@
 completion_ratio = 输出单价 / 输入单价。
 """
 
-# 模型目录（2026-12-12 按三家官方定价页实时核实）：
+# 模型目录（2026-12-12 按上游 ai.demean.cn 实测裁剪）：
 #   id = 客户在客户端填写的模型名；target = 上游真实模型名。
 #   chat_target 只在「不带 tools」时使用，必须只存在于对话模型渠道。
+#   GPT 仅保留上游实测可用的 8 档（6.3-astra / 6.2-astra / 6.1-terra /
+#   5.6-sol-pro 及全部 pro 变体上游 502，已下架）。
 # 费率均为官方 API 标价（$/1M tokens）：
-#   OpenAI（ChatGPT Pro 档阵容）、Anthropic（Ultra 档阵容）、Google（Ultra 20x 档阵容）。
+#   OpenAI（现役档位）、Anthropic（Ultra 档阵容）、Google（Ultra 20x 档阵容）。
 MODELS = (
-    # ── OpenAI：GPT-6.3 Astra 为当前旗舰；6.2/6.1/6.0 各档同步上架；
-    #    GPT-5.6 Sol Pro 为 Pro 独占 ──
-    {
-        'id': 'gpt-6.3-astra', 'name': 'GPT-6.3 Astra', 'vendor': 'OpenAI',
-        'input_usd': 8.00, 'output_usd': 40.00,
-        'target': 'gpt-6.3-astra', 'chat_target': 'gpt-6.3-astra-chat',
-    },
-    {
-        'id': 'gpt-6.2-astra', 'name': 'GPT-6.2 Astra', 'vendor': 'OpenAI',
-        'input_usd': 8.00, 'output_usd': 40.00,
-        'target': 'gpt-6.2-astra', 'chat_target': 'gpt-6.2-astra-chat',
-    },
+    # ── OpenAI：上游实测可用 8 档 ──
     {
         'id': 'gpt-6.2-sol', 'name': 'GPT-6.2 Sol', 'vendor': 'OpenAI',
         'input_usd': 5.00, 'output_usd': 30.00,
         'target': 'gpt-6.2-sol', 'chat_target': 'gpt-6.2-sol-chat',
-    },
-    {
-        'id': 'gpt-6.1-terra', 'name': 'GPT-6.1 Terra', 'vendor': 'OpenAI',
-        'input_usd': 2.00, 'output_usd': 12.00,
-        'target': 'gpt-6.1-terra', 'chat_target': 'gpt-6.1-terra-chat',
     },
     {
         'id': 'gpt-6.1-sol', 'name': 'GPT-6.1 Sol', 'vendor': 'OpenAI',
@@ -68,11 +54,6 @@ MODELS = (
         'id': 'gpt-6-luna', 'name': 'GPT-6 Luna', 'vendor': 'OpenAI',
         'input_usd': 0.30, 'output_usd': 1.80,
         'target': 'gpt-6-luna', 'chat_target': 'gpt-6-luna-chat',
-    },
-    {
-        'id': 'gpt-5.6-sol-pro', 'name': 'GPT-5.6 Sol Pro', 'vendor': 'OpenAI',
-        'input_usd': 5.00, 'output_usd': 30.00,
-        'target': 'gpt-5.6-sol-pro', 'chat_target': 'gpt-5.6-sol-pro-chat',
     },
     {
         'id': 'gpt-5.6-sol', 'name': 'GPT-5.6 Sol', 'vendor': 'OpenAI',
