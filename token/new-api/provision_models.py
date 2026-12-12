@@ -164,7 +164,7 @@ def build_chat_plan(old_models, old_mapping_json):
     public_set = set(public_ids())
     drop = set(RETIRED_MODELS) | public_set
     for m in as_models(old_models):
-        if (m.endswith('-chat') and m not in keep_chat) or m.endswith('-ag'):
+        if '/' not in m and ((m.endswith('-chat') and m not in keep_chat) or m.endswith('-ag')):
             drop.add(m)
     try:
         old_map = json.loads(old_mapping_json) if old_mapping_json else {}
@@ -172,7 +172,7 @@ def build_chat_plan(old_models, old_mapping_json):
         old_map = {}
     if isinstance(old_map, dict):
         for k in old_map:
-            if (k.endswith('-chat') and k not in keep_chat) or k.endswith('-ag') or k in drop:
+            if ('/' not in k and ((k.endswith('-chat') and k not in keep_chat) or k.endswith('-ag'))) or k in drop:
                 drop.add(k)
     return models, mapping, drop
 
@@ -351,7 +351,9 @@ def main():
     codex_new, codex_mapping, codex_drop, codex_drop_map = build_codex_plan(
         codex_ch.get('models'), codex_ch.get('model_mapping'))
     ag_plan = channel_plan()['antigravity']
-    allowed = list(public_ids()) + chat_models + list(ag_plan['models'])  # 48 名
+    allowed = list(dict.fromkeys(
+        list(public_ids()) + chat_models + list(ag_plan['models'])
+    ))  # 48 名（16 展示名 + 16 -chat + 16 -ag，去重）
 
     print('== 1/5 对话模型渠道')
     update_channel(chat_ch, chat_models, chat_mapping, '对话模型',
