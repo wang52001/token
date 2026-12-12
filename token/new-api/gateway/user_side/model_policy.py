@@ -7,11 +7,12 @@
   4. 每个模型的对外费率（$/1M tokens），同时换算成 new-api 倍率
 
 路由规则（2026-12 定案）：
-  · 带 tools（Codex / Claude Code / 任何函数调用）= 走「全部真实模型codex」渠道（#13）
-      客户模型名保持不变（别名/思考档位后缀自动归一化到目录 id），由渠道 model_mapping 落到真实模型：
-      GPT    → 9 个真实 GPT 模型 1:1 直连
-      Claude → gpt-5.6-luna
-      Gemini → gpt-5.6-luna
+  · 带 tools（Codex / Claude Code / 任何函数调用）= 按厂商分流两个真实渠道：
+      GPT    → 「全部真实模型codex」渠道（#13，管理员真实 ChatGPT Plus）1:1 直连
+      Claude → 「反重力Antigravity」渠道（#14，Antigravity 账号池反代）：
+               opus/sonnet 落真 Claude；fable 就近落 sonnet；haiku 落 gemini-3.8-flash
+               （省 Claude 额度，符合「低档优先 Gemini」策略）
+      Gemini → 渠道 #14 落真 Gemini（neon/carbon/hydrogen 与上游同名 1:1）
   · 不带 tools（纯聊天 / 网页游乐场）= 走「对话模型」渠道（#12，ai.demean.cn）
       统一使用「客户模型名 + -chat」别名（别名只挂在对话模型渠道的 abilities 上），
       由 new-api 的 model_mapping 映射为对话渠道的真实模型名（chat_upstream + openai/ 前缀）：
@@ -89,47 +90,49 @@ MODELS = (
         'chat_upstream': 'gpt-5.6-luna',
     },
     # ── Anthropic：对齐 Claude Code 官方最新 4 档（Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5）──
+    #    with-tools 经渠道 #14（反重力）落真 Claude；fable→sonnet、haiku→gemini-3.8-flash
     {
         'id': 'claude-fable-5-2', 'name': 'Claude Fable 5.2', 'vendor': 'Anthropic',
         'input_usd': 8.00, 'output_usd': 40.00,
-        'target': 'gpt-5.6-luna', 'chat_target': 'claude-fable-5-2-chat',
+        'target': 'claude-sonnet-5-5', 'chat_target': 'claude-fable-5-2-chat',
         'chat_upstream': 'gpt-5.6-luna',
     },
     {
         'id': 'claude-opus-5-5', 'name': 'Claude Opus 5.5', 'vendor': 'Anthropic',
         'input_usd': 4.00, 'output_usd': 20.00,
-        'target': 'gpt-5.6-luna', 'chat_target': 'claude-opus-5-5-chat',
+        'target': 'claude-opus-5-5', 'chat_target': 'claude-opus-5-5-chat',
         'chat_upstream': 'gpt-5.6-luna',
     },
     {
         'id': 'claude-sonnet-5-5', 'name': 'Claude Sonnet 5.5', 'vendor': 'Anthropic',
         'input_usd': 2.00, 'output_usd': 10.00,
-        'target': 'gpt-5.6-luna', 'chat_target': 'claude-sonnet-5-5-chat',
+        'target': 'claude-sonnet-5-5', 'chat_target': 'claude-sonnet-5-5-chat',
         'chat_upstream': 'gpt-5.6-luna',
     },
     {
         'id': 'claude-haiku-5-5', 'name': 'Claude Haiku 5.5', 'vendor': 'Anthropic',
         'input_usd': 0.10, 'output_usd': 0.50,
-        'target': 'gpt-5.6-luna', 'chat_target': 'claude-haiku-5-5-chat',
+        'target': 'gemini-3.8-flash', 'chat_target': 'claude-haiku-5-5-chat',
         'chat_upstream': 'gpt-5.6-luna',
     },
     # ── Google：对齐反重力（Antigravity）个人 Pro/Ultra 版 3 档（Neon / Carbon / Hydrogen）──
+    #    with-tools 经渠道 #14 落真 Gemini，上游同名 1:1 直连
     {
         'id': 'gemini-4-neon', 'name': 'Gemini 4 Neon', 'vendor': 'Google',
         'input_usd': 3.00, 'output_usd': 15.00,
-        'target': 'gpt-5.6-luna', 'chat_target': 'gemini-4-neon-chat',
+        'target': 'gemini-4-neon', 'chat_target': 'gemini-4-neon-chat',
         'chat_upstream': 'gpt-5.6-luna',
     },
     {
         'id': 'gemini-4-carbon', 'name': 'Gemini 4 Carbon', 'vendor': 'Google',
         'input_usd': 4.00, 'output_usd': 20.00,
-        'target': 'gpt-5.6-luna', 'chat_target': 'gemini-4-carbon-chat',
+        'target': 'gemini-4-carbon', 'chat_target': 'gemini-4-carbon-chat',
         'chat_upstream': 'gpt-5.6-luna',
     },
     {
         'id': 'gemini-4-hydrogen', 'name': 'Gemini 4 Hydrogen', 'vendor': 'Google',
         'input_usd': 1.50, 'output_usd': 7.50,
-        'target': 'gpt-5.6-luna', 'chat_target': 'gemini-4-hydrogen-chat',
+        'target': 'gemini-4-hydrogen', 'chat_target': 'gemini-4-hydrogen-chat',
         'chat_upstream': 'gpt-5.6-luna',
     },
 )
@@ -270,26 +273,39 @@ def pricing_item(model):
     }
 
 
-def channel_plan(codex_models=None):
+def channel_plan(codex_models=None, antigravity_models=None):
     """给配置脚本用的目标渠道模型清单/映射（单一来源，避免脚本与网关漂移）。
 
-    codex_models: codex 渠道实际暴露的真实模型名集合（用于判断哪些映射可加）。
+    codex_models: codex 渠道（#13）实际暴露的真实模型名集合（用于判断哪些映射可加）。
+    antigravity_models: 反重力渠道（#14）上游实际暴露的模型名集合（用于判断哪些可 1:1）。
     返回 {'chat': {'models': [...], 'mapping': {...}},
-          'codex': {'models': [...], 'mapping': {...}}}
+          'codex': {'models': [...], 'mapping': {...}},
+          'antigravity': {'models': [...], 'mapping': {...}}}
     """
     chat_models, chat_mapping = [], {}
     codex_models_out, codex_mapping = [], {}
+    ag_models_out, ag_mapping = [], {}
     for m in MODELS:
         if m['chat_target'] not in chat_models:
             chat_models.append(m['chat_target'])
         chat_mapping[m['chat_target']] = m.get('chat_upstream') or m['target']
-        if m['id'] not in codex_models_out:
-            codex_models_out.append(m['id'])
-        if m['target'] != m['id']:
-            codex_mapping[m['id']] = m['target']
+        # codex 渠道（#13）只挂 GPT；Claude/Gemini 改走反重力渠道（#14）
+        if m['vendor'] == 'OpenAI':
+            if m['id'] not in codex_models_out:
+                codex_models_out.append(m['id'])
+            if m['target'] != m['id']:
+                codex_mapping[m['id']] = m['target']
+        else:
+            if m['id'] not in ag_models_out:
+                ag_models_out.append(m['id'])
+            if m['target'] != m['id']:
+                ag_mapping[m['id']] = m['target']
     if codex_models is not None:
         codex_mapping = {k: v for k, v in codex_mapping.items() if v in codex_models}
+    if antigravity_models is not None:
+        ag_mapping = {k: v for k, v in ag_mapping.items() if v in antigravity_models}
     return {
         'chat': {'models': chat_models, 'mapping': chat_mapping},
         'codex': {'models': codex_models_out, 'mapping': codex_mapping},
+        'antigravity': {'models': ag_models_out, 'mapping': ag_mapping},
     }
