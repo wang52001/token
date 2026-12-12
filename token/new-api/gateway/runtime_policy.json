@@ -4,7 +4,7 @@
     "prefer_gemini": true,
     "chat_only_use_chat_channel": true,
     "chat_prefer_gemini": false,
-    "gpt_prefer_gemini": false,
+    "gpt_prefer_gemini": true,
     "claude_tool_backend": "antigravity",
     "gemini_chat_use_antigravity": false,
     "auto_failover": true,

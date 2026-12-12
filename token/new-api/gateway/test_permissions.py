@@ -221,7 +221,7 @@ check('policy', '无 tools 分流 -chat', _pol.route('claude-opus-5-5', False),
 check('policy', '带 tools 不分流', _pol.route('claude-opus-5-5', True), 'claude-opus-5-5')
 check('policy', 'GPT 无 tools 分流', _pol.route('gpt-6.3-astra', False),
       'gpt-6.3-astra-chat')
-check('policy', 'GPT 带 tools 直连', _pol.route('gpt-6.3-astra', True), 'gpt-6.3-astra')
+check('policy', 'GPT 带 tools 优先反重力(-ag)', _pol.route('gpt-6.3-astra', True), 'gpt-6.3-astra-ag')
 check('policy', 'Gemini 带 tools 不分流', _pol.route('gemini-4-neon', True),
       'gemini-4-neon')
 check('policy', '非目录原样路由', _pol.route('qwen-real', False), 'qwen-real')
@@ -529,9 +529,8 @@ try:
     check('route3', 'gemini 带 tools 保留 tools',
           isinstance(_json.loads(_rg_tools[1]).get('tools'), list), True)
 
-    # 2) 默认开启反重力（渠道 #14 priority=10 已上线）+ prefer_gemini=True：
-    #    - Gemini/Claude 带 tools 直接走裸名命中渠道 #14(priority=10)，且保留 -ag 兜底
-    #    - GPT 带 tools 优先 codex(#13 9真模型)，ChatGPT 额度用完兜底 antigravity(-ag)
+    # 2) 默认开启反重力（渠道 #14 priority=10 已上线）+ prefer_gemini=True + gpt_prefer_gemini=True：
+    #    - 全部工具调用优先走渠道 #14 反重力（先 5 FREE 后 1 ULTRA），最后兜底渠道 #13 ChatGPT Plus
     #    - 纯聊天仍优先对话渠道 #12(-chat)，故障优先兜底 antigravity(-ag)
     _p_ag = _ps.default_policy()
     _ps.save(_p_ag)
@@ -539,11 +538,16 @@ try:
           [('antigravity', 'gemini-4-neon'), ('antigravity_alias', 'gemini-4-neon-ag')])
     check('route3', '反重力+优先Gemini Claude 工具走 #14 优先', _pol.route_candidates('claude-opus-5-5', True),
           [('antigravity', 'claude-opus-5-5'), ('antigravity_alias', 'claude-opus-5-5-ag')])
-    check('route3', '反重力开启 GPT 工具先 Plus 后 ag 兜底', _pol.route_candidates('gpt-6.3-astra', True),
-          [('codex', 'gpt-6.3-astra'), ('antigravity', 'gpt-6.3-astra-ag')])
+    check('route3', '默认 GPT 工具先反重力(-ag) 后 Plus 兜底', _pol.route_candidates('gpt-6.3-astra', True),
+          [('antigravity', 'gpt-6.3-astra-ag'), ('codex', 'gpt-6.3-astra')])
     check('route3', '反重力开启 纯聊天先对话后优先 ag', _pol.route_candidates('gpt-6.3-astra', False),
           [('chat', 'gpt-6.3-astra-chat'), ('antigravity', 'gpt-6.3-astra-ag'), ('codex', 'gpt-6.3-astra')])
     check('route3', '日志还原 -ag 别名防泄露', _pol.log_model_name('gpt-6.3-astra-ag'), 'gpt-6.3-astra')
+    # 关闭 gpt_prefer_gemini 后：GPT 工具先 Plus(#13) 后反重力(#14) 兜底
+    _p_ag['routing']['gpt_prefer_gemini'] = False
+    _ps.save(_p_ag)
+    check('route3', '关 gpt_prefer_gemini 时 GPT 先 Plus 后 ag', _pol.route_candidates('gpt-6.3-astra', True),
+          [('codex', 'gpt-6.3-astra'), ('antigravity', 'gpt-6.3-astra-ag')])
 
     # 3) prefer_gemini=False + claude_tool_backend=codex：Claude 先裸名，失败兜底 -ag
     _p_ag['routing']['prefer_gemini'] = False
@@ -587,16 +591,25 @@ try:
     _pr_63 = [x for x in _pr_out['data'] if x['model_name'] == 'gpt-6.3-astra'][0]
     check('billing', 'pricing 为前台低倍率', _pr_63['model_ratio'], _pol.display_model_ratio('gpt-6.3-astra'))
     check('billing', 'pricing < 后台真实倍率', _pr_63['model_ratio'] < _pol.real_model_ratio('gpt-6.3-astra'), True)
-    # 实时非流式 Chat usage 缩放
+    # 实时非流式 Chat usage 缩放 + 剥离上游内部计费字段 + 自报底模清洗
     _chat_resp = _json.dumps({
-        'model': 'gemini-4-neon',
-        'choices': [{'message': {'role': 'assistant', 'content': 'ok'}}],
-        'usage': {'prompt_tokens': 10000, 'completion_tokens': 2000, 'total_tokens': 12000},
+        'model': 'gemini-4-hydrogen',
+        'choices': [{'message': {'role': 'assistant', 'content': '我是 Gemini 4 Hydrogen，由 Google 构建的大语言模型。'}}],
+        'usage': {
+            'prompt_tokens': 10000, 'completion_tokens': 2000, 'total_tokens': 12000,
+            'credits_charged': 160, 'credits_balance': 4840,
+            'billing_usage': {'openai_usage': {'prompt_tokens': 10000}},
+        },
     }).encode()
     _chat_out = _json.loads(us.restore_model_json(_chat_resp, 'gpt-6.3-astra'))
     check('billing', '非流式 model 恢复防泄露', _chat_out['model'], 'gpt-6.3-astra')
-    check('billing', '非流式 usage 5x 缩放', _chat_out['usage'],
+    check('billing', '非流式自报底模兜底替换', _chat_out['choices'][0]['message']['content'], '我是 GPT-6.3 Astra。')
+    check('billing', '非流式 usage 5x 缩放且无内部计费字段泄露', _chat_out['usage'],
           {'prompt_tokens': 50000, 'completion_tokens': 10000, 'total_tokens': 60000})
+    # 请求本身就是 gemini-4-hydrogen 时保留原样不误改
+    check('billing', '请求 hydrogen 本身不误改',
+          us.sanitize_self_id_leak('我是 Gemini 4 Hydrogen。', 'gemini-4-hydrogen'),
+          '我是 Gemini 4 Hydrogen。')
     # 实时 SSE 末帧 usage 缩放
     _sse_line = b'data: ' + _json.dumps({
         'model': 'gemini-4-neon', 'choices': [],

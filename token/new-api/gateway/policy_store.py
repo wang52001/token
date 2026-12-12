@@ -183,9 +183,8 @@ def default_policy():
             'chat_only_use_chat_channel': True,
             # True 时连纯聊天也直接优先消耗反重力 Gemini 额度
             'chat_prefer_gemini': False,
-            # False（默认）：GPT 带 tools 优先走 #13 真实 ChatGPT Plus 9 模型，额度耗尽自动切 #14(-ag)
-            # True：连 GPT 带 tools 也直接优先消耗反重力 Gemini 额度，兜底 #13
-            'gpt_prefer_gemini': False,
+            # True（当前默认）：GPT 带 tools 也优先走 #14 反重力（免费 → ULTRA），全部用完再兜底 #13 ChatGPT Plus
+            'gpt_prefer_gemini': True,
             # Claude 带 tools 在 prefer_gemini=False 时的主渠道：'codex'（#13 luna）或 'antigravity'（#14）
             'claude_tool_backend': 'antigravity',
             # 反重力开启后，Gemini 纯聊天是否也直连反重力（False=仍走对话渠道 #12，True=直连 #14）
