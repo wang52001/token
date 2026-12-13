@@ -321,41 +321,44 @@ def load():
 
 
 def bootstrap_real_prices_from_upstream():
-    """容器冷启动且尚无 runtime_policy.json 时，自动从上游 new-api 数据库同步真实扣费倍率。
+    """容器冷启动时，自动从上游 new-api (/api/pricing) 同步 Neon 数据库里的真实扣费倍率。
 
-    解决 Render 临时磁盘重启后网关策略回退默认 5x、与 Neon 数据库 ModelRatio 漂移的隐患。
+    解决 Render 临时磁盘重启后网关 runtime_policy.json 回退默认 5x、与数据库 ModelRatio 漂移的隐患。
     返回 True 表示已完成同步（或无需再试），False 表示上游尚未就绪稍后重试。
     """
-    path = policy_path()
-    if os.path.exists(path) or (os.environ.get('RUNTIME_POLICY_JSON') or '').strip():
+    if (os.environ.get('RUNTIME_POLICY_JSON') or '').strip():
         return True
-    url = f'http://{config.UPSTREAM_HOST}:{config.UPSTREAM_PORT}/api/ratio_config'
+    url = f'http://{config.UPSTREAM_HOST}:{config.UPSTREAM_PORT}/api/pricing'
     try:
         req = urllib.request.Request(url, headers={'Accept': 'application/json'})
-        with urllib.request.urlopen(req, timeout=4) as r:
+        with urllib.request.urlopen(req, timeout=5) as r:
             body = json.loads(r.read().decode('utf-8', 'replace'))
     except Exception:
         return False
-    data = body.get('data') if isinstance(body, dict) else None
-    if not isinstance(data, dict):
+    items = body.get('data') if isinstance(body, dict) else None
+    if not isinstance(items, list) or not items:
         return False
-    mr_map = data.get('model_ratio') if isinstance(data.get('model_ratio'), dict) else {}
-    cr_map = data.get('completion_ratio') if isinstance(data.get('completion_ratio'), dict) else {}
-    if not mr_map:
-        return False
+    by_name = {
+        str(it.get('model_name')): it
+        for it in items
+        if isinstance(it, dict) and it.get('model_name')
+    }
     pol = copy.deepcopy(load())
     changed = False
     for m in BASE_MODELS:
         mid = m['id']
+        it = by_name.get(mid)
+        if not it:
+            continue
         try:
-            mr = float(mr_map.get(mid) or 0)
+            mr = float(it.get('model_ratio') or 0)
         except (TypeError, ValueError):
             mr = 0.0
         if mr <= 0:
             continue
         real_in = round(mr * 2.0, 6)
         try:
-            cr = float(cr_map.get(mid) or 0)
+            cr = float(it.get('completion_ratio') or 0)
         except (TypeError, ValueError):
             cr = 0.0
         cur_b = pol['billing']['models'][mid]
