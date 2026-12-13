@@ -20,7 +20,7 @@ class UserSideHandler(BaseHTTPRequestHandler):
 
     def _dispatch(self):
         bare = self.path.split('?', 1)[0]
-        if bare == codex_setup.CODEX_PREFIX or bare.startswith(codex_setup.CODEX_PREFIX + '/'):
+        if codex_setup.is_connect_path(bare):
             codex_setup.handle(self, self.command, self.path)
             return
         length = int(self.headers.get('Content-Length') or 0)

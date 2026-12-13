@@ -463,6 +463,9 @@ check('codex', 'models.json 无内部别名泄露',
       all(not m['slug'].endswith(('-chat', '-ag')) and m['visibility'] == 'list' for m in _cat['models']), True)
 check('codex', 'config.toml 含 responses 与 catalog',
       'wire_api = "responses"' in _cs.build_config_toml('win') and 'model_catalog_json' in _cs.build_config_toml('win'), True)
+_wb_m = _cs.build_workbuddy_models()
+check('codex', 'WorkBuddy models.json 含全部 16 模型且 name==id',
+      len(_wb_m) == 16 and all(m['id'] == m['name'] and m['supportsToolCall'] is True for m in _wb_m), True)
 
 _dash_in = _json.dumps({
     'data': [
