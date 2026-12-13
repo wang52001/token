@@ -78,8 +78,9 @@ def build_config_toml(os_kind='win', default_model='gpt-6.3-astra', catalog_path
     base_url = config.USER_PUBLIC_ORIGIN.rstrip('/') + '/v1'
     if not catalog_path:
         catalog_path = 'C:/Users/<你的用户名>/.codex/models.json' if os_kind == 'win' else '~/.codex/models.json'
+    target_hint = '%USERPROFILE%\\.codex\\config.toml' if os_kind == 'win' else '~/.codex/config.toml'
     return (
-        f'# Codex 配置文件（放到 {"%USERPROFILE%\\.codex\\config.toml" if os_kind == "win" else "~/.codex/config.toml"}）\n'
+        f'# Codex 配置文件（放到 {target_hint}）\n'
         f'model_provider = "relay"\n'
         f'model = "{mid}"\n'
         f'model_reasoning_effort = "medium"\n'
