@@ -102,10 +102,8 @@ API_SELF_EXACT = {
     ('GET', '/api/log/self/stat'),
     ('GET', '/api/log/self/search'),
     ('GET', '/api/log/token'),       # TokenAuthReadOnly：用 sk- 令牌查自身用量
-    ('GET', '/api/audit/self'),
     ('GET', '/api/data/self'),
     ('GET', '/api/data/flow/self'),
-    ('GET', '/api/task/self'),
     ('GET', '/api/usage/token'),
     # 分组/订阅只读（钱包页挂载时前端会自动请求，放行只读防 404 报错弹窗；支付下单已全封）
     ('GET', '/api/group'),
@@ -131,6 +129,11 @@ SPA_ADMIN_BLOCK_PREFIXES = (
     '/usage-logs/drawing',
     '/usage-logs/task',
     '/usage-logs/audit',
+    '/audit-logs',
+    '/task-logs',
+    '/drawing-logs',
+    '/tasks',
+    '/audit',
     '/console/channel',
     '/console/user',
     '/console/redemption',
