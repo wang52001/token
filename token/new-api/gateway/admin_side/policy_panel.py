@@ -169,7 +169,7 @@ _CONSOLE_HTML = r"""<!doctype html>
       <div class="sub">仅管理端可见（用户端 404）· 修改后热生效，不重启网关 · 用户端展示 Token 自动与前台单价及实际扣费对齐</div>
     </div>
     <div class="row" style="margin:0">
-      <a class="btn sec" href="/console/channel" style="text-decoration:none">← 返回渠道管理</a>
+      <a class="btn sec" href="/channels" style="text-decoration:none">← 返回渠道管理</a>
       <a class="btn sec" href="/gw-admin/sessions" style="text-decoration:none">🔐 登录会话</a>
       <a class="btn sec" href="/gw-admin/conversations" style="text-decoration:none">💬 对话记录</a>
       <button class="btn" id="btnReload">刷新</button>
@@ -529,7 +529,7 @@ _SESSIONS_HTML = r"""<!doctype html>
       <div class="sub">允许单账号多设备同时登录（上限已放宽至 500）· 在此查看全部在线设备，可按行单独踢出或勾选批量踢出</div>
     </div>
     <div class="row">
-      <a class="btn sec" href="/console/channel">← 渠道管理</a>
+      <a class="btn sec" href="/channels">← 渠道管理</a>
       <a class="btn sec" href="/gw-admin/console">⚙ 路由与费率</a>
       <a class="btn sec" href="/gw-admin/conversations">💬 对话记录</a>
       <button class="btn" id="btnReload">刷新列表</button>
@@ -887,7 +887,7 @@ _CONVERSATIONS_HTML = r"""<!doctype html>
       <div class="sub">仅管理端管理员可见（用户端 404）· 原始请求体与模型响应实时落盘，用于排查工具调用与路由情况</div>
     </div>
     <div class="row">
-      <a class="btn sec" href="/console/channel">← 渠道管理</a>
+      <a class="btn sec" href="/channels">← 渠道管理</a>
       <a class="btn sec" href="/gw-admin/console">⚙ 路由与费率</a>
       <a class="btn sec" href="/gw-admin/sessions">🔐 登录会话</a>
       <button class="btn" id="btnReload">刷新</button>

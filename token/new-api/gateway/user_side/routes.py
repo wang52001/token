@@ -112,7 +112,22 @@ API_SELF_EXACT = {
 }
 
 # ── 3. SPA 管理页及内部端点封禁前缀（情报伪装：管理功能在用户端不可见）────────
+# 同时覆盖 new-api v1.0.0-rc.35 新路由与旧版 /console/* 兼容路由
 SPA_ADMIN_BLOCK_PREFIXES = (
+    '/channels',
+    '/users',
+    '/redemption-codes',
+    '/system-settings',
+    '/system-info',
+    '/task-plugins',
+    '/operations',
+    '/billing',
+    '/site',
+    '/content',
+    '/subscriptions',
+    '/usage-logs/drawing',
+    '/usage-logs/task',
+    '/usage-logs/audit',
     '/console/channel',
     '/console/user',
     '/console/redemption',
@@ -134,5 +149,4 @@ SPA_ADMIN_BLOCK_PREFIXES = (
     '/admin',
     '/gw-admin',
     '/__conversations',
-    '/system-settings',
 )
