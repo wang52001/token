@@ -78,7 +78,7 @@ def verify_admin(headers):
 def build_policy_view():
     """构建给管理端展示的完整策略视图（含 16 模型元数据与计算好的倍率/换算系数）。"""
     pol = policy_store.load()
-    rate = float(pol['billing'].get('usd_exchange_rate') or 7.3)
+    rate = float(pol['billing'].get('usd_exchange_rate') or 1.0)
     rows = []
     for m in policy_store.BASE_MODELS:
         mid = m['id']
@@ -436,7 +436,7 @@ _CONSOLE_MAIN = r"""
 <div class="page-hd">
   <div>
     <h1>路由与费率</h1>
-    <div class="page-sub">三渠道路由策略与前后台双价设置 · 按美元（$ / 1M tokens）定价，后台直接填写扣费倍数，热生效不重启</div>
+    <div class="page-sub">三渠道路由策略与前后台双价设置 · 全站纯 U（U / 1M tokens，1 U = 1 USDT）定价，后台直接填写扣费倍数，热生效不重启</div>
   </div>
   <div class="row">
     <button class="btn" id="btnReload">刷新</button>
@@ -471,7 +471,7 @@ _CONSOLE_MAIN = r"""
 
 <div class="card">
   <div class="card-hd">
-    <h2>2. 前台展示单价（$/1M）与后台真实扣费倍数（×）</h2>
+    <h2>2. 前台展示单价（U / 1M）与后台真实扣费倍数（×）</h2>
     <div class="row">
       <button class="btn sm" id="btnSelAll">全选</button>
       <button class="btn sm" id="btnSelNone">清空</button>
@@ -494,7 +494,7 @@ _CONSOLE_MAIN = r"""
     </div>
   </div>
   <div class="tiny" style="margin:0 0 12px;line-height:1.65">
-    前台直接填写给客户看到的 <b>美元单价（$ / 1M tokens）</b>，后台真实输入/输出直接填写 <b>倍数（×）</b>，系统自动按「前台单价 × 倍数」算出后台真实扣费价与 <code>new-api</code> 倍率。
+    前台直接填写给客户看到的 <b>U 单价（U / 1M tokens，1 U = 1 USDT）</b>，后台真实输入/输出直接填写 <b>倍数（×）</b>，系统自动按「前台单价 × 倍数」算出后台真实扣费价与 <code>new-api</code> 倍率。
     可勾选多个模型（或点上方按厂商快选）统一设置倍数。修改后点击右上角 <b>「同步真实倍率到 new-api」</b> 即可写入数据库扣费。
   </div>
   <div class="tbl-wrap">
@@ -503,11 +503,11 @@ _CONSOLE_MAIN = r"""
         <tr>
           <th style="width:34px"><input type="checkbox" id="chkAllModels" title="全选 / 取消全选"></th>
           <th>模型</th>
-          <th>前台展示输入<br><span class="tiny">$ / 1M (倍率)</span></th>
-          <th>前台展示输出<br><span class="tiny">$ / 1M</span></th>
+          <th>前台展示输入<br><span class="tiny">U / 1M (倍率)</span></th>
+          <th>前台展示输出<br><span class="tiny">U / 1M</span></th>
           <th>后台真实输入倍数<br><span class="tiny">× 前台输入</span></th>
           <th>后台真实输出倍数<br><span class="tiny">× 前台输出</span></th>
-          <th>10K 真实输入验算（$）</th>
+          <th>10K 真实输入验算（U）</th>
         </tr>
       </thead>
       <tbody id="modelRows"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
@@ -562,10 +562,10 @@ function updateRowInfo(tr, mid){
   const showCost10k = (showTok10k / 1e6) * dIn;
   tr.querySelector('[data-sub="din"]').textContent = `倍率 ${fmt(dIn / 2, 3)}`;
   tr.querySelector('[data-sub="dout"]').textContent = `补全比 ×${fmt(compRatio, 2)}`;
-  tr.querySelector('[data-sub="min"]').textContent = `= $${fmt(rIn, 3)}/1M · 倍率 ${fmt(rIn / 2, 3)}`;
-  tr.querySelector('[data-sub="mout"]').textContent = `= $${fmt(rOut, 3)}/1M`;
+  tr.querySelector('[data-sub="min"]').textContent = `= ${fmt(rIn, 3)} U/1M · 倍率 ${fmt(rIn / 2, 3)}`;
+  tr.querySelector('[data-sub="mout"]').textContent = `= ${fmt(rOut, 3)} U/1M`;
   tr.querySelector('[data-sub="chk"]').innerHTML =
-    `扣 <b>$${fmt(realCost10k, 4)}</b> → 显 <b>${showTok10k.toLocaleString()}</b> tok × $${fmt(dIn, 3)}/1M = $${fmt(showCost10k, 4)}`;
+    `扣 <b>${fmt(realCost10k, 4)} U</b> → 显 <b>${showTok10k.toLocaleString()}</b> tok × ${fmt(dIn, 3)} U/1M = ${fmt(showCost10k, 4)} U`;
 }
 
 function renderTable(){
@@ -588,11 +588,11 @@ function renderTable(){
       <td style="width:34px"><input type="checkbox" data-chk-mid="${esc(mid)}" ${checked ? 'checked' : ''}></td>
       <td><span class="badge ${vc}">${esc(m.vendor)}</span> <b class="mono">${esc(mid)}</b><div class="tiny">${esc(m.name)}</div></td>
       <td>
-        <div class="num-box"><span>$</span><input type="number" step="0.01" min="0.0001" data-mid="${esc(mid)}" data-f="din" value="${fmt(b.display_input_usd, 3)}"></div>
+        <div class="num-box"><span>U</span><input type="number" step="0.01" min="0.0001" data-mid="${esc(mid)}" data-f="din" value="${fmt(b.display_input_usd, 3)}"></div>
         <div class="tiny" data-sub="din"></div>
       </td>
       <td>
-        <div class="num-box"><span>$</span><input type="number" step="0.01" min="0.0001" data-mid="${esc(mid)}" data-f="dout" value="${fmt(b.display_output_usd, 3)}"></div>
+        <div class="num-box"><span>U</span><input type="number" step="0.01" min="0.0001" data-mid="${esc(mid)}" data-f="dout" value="${fmt(b.display_output_usd, 3)}"></div>
         <div class="tiny" data-sub="dout"></div>
       </td>
       <td>
@@ -682,7 +682,7 @@ async function loadPolicy(){
     }
     STATE = data;
     fillForm();
-    showMsg('已加载当前策略（按美元 $ / 1M 与倍数模式展示）', true);
+    showMsg('已加载当前策略（纯 U / 1M 与倍数模式展示）', true);
   }catch(e){ showMsg('加载异常：'+e, false); }
 }
 
@@ -1149,7 +1149,7 @@ _PAYMENT_MAIN = r"""
     <label class="fld"><span>BEP20 (BNB Smart Chain) 收款地址（0x 开头）</span><input type="text" id="u_bsc" placeholder="0x...（留空则不开放该链）"></label>
     <label class="fld"><span>Polygon (PoS) 收款地址（0x 开头，Gas 极低）</span><input type="text" id="u_polygon" placeholder="0x...（留空则不开放该链）"></label>
     <label class="fld"><span>Arbitrum One 收款地址（0x 开头，Gas 极低）</span><input type="text" id="u_arbitrum" placeholder="0x...（留空则不开放该链）"></label>
-    <label class="fld"><span>1 USDT 折合订单金额（与 new-api Price 汇率一致，默认 7.3）</span><input type="number" step="0.01" id="u_rate" value="7.3"></label>
+    <label class="fld"><span>1 USDT 折合订单金额（与 new-api Price 一致，纯 U 结算默认 1）</span><input type="number" step="0.01" id="u_rate" value="1"></label>
     <label class="fld"><span>TronGrid API Key（可选，留空也可免费监听 TRC20）</span><input type="text" id="u_tronkey" placeholder="可选：高并发时填写可提高 TronGrid 限额"></label>
   </div>
   <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
@@ -1183,21 +1183,23 @@ _PAYMENT_MAIN = r"""
   </div>
 </div>
 
-<div class="card">
-  <div class="card-hd">
-    <h2>2. 支付宝当面付（官方直连 · 个人免执照可申请）</h2>
-    <label class="row" style="font-size:13px;cursor:pointer"><input type="checkbox" id="a_enabled"> 启用支付宝在线充值</label>
+<details class="card" style="padding:14px 18px">
+  <summary style="cursor:pointer;font-size:13.5px;font-weight:600;color:var(--muted);user-select:none">
+    备用通道：支付宝当面付（当前全站已切换纯 U 结算，默认关闭）
+  </summary>
+  <div style="margin-top:14px">
+    <div class="card-hd" style="margin-bottom:10px">
+      <span class="tiny" style="margin:0">异步回调地址：<code id="aNotifyUrl" class="mono"></code></span>
+      <label class="row" style="font-size:13px;cursor:pointer"><input type="checkbox" id="a_enabled"> 启用该备用通道</label>
+    </div>
+    <div class="grid2">
+      <label class="fld"><span>应用 APPID</span><input type="text" id="a_appid" placeholder="例如：2021004123456789"></label>
+      <label class="fld"><span>网关地址</span><input type="text" id="a_gateway" value="https://openapi.alipay.com/gateway.do"></label>
+      <label class="fld"><span>应用私钥 RSA2（<span id="aPkHint">未配置</span>；留空不修改）</span><textarea id="a_priv" rows="2" placeholder="粘贴应用私钥"></textarea></label>
+      <label class="fld"><span>支付宝公钥 RSA2</span><textarea id="a_pub" rows="2" placeholder="粘贴支付宝公钥"></textarea></label>
+    </div>
   </div>
-  <div class="tiny" style="margin:0 0 12px">
-    在支付宝开放平台签约「当面付」后填入下方 3 项参数（支持裸 Base64 或完整 PEM）。异步回调地址：<code id="aNotifyUrl" class="mono"></code>
-  </div>
-  <div class="grid2">
-    <label class="fld"><span>支付宝应用 APPID</span><input type="text" id="a_appid" placeholder="例如：2021004123456789"></label>
-    <label class="fld"><span>支付宝网关地址（默认正式环境）</span><input type="text" id="a_gateway" value="https://openapi.alipay.com/gateway.do"></label>
-    <label class="fld"><span>应用私钥 RSA2（<span id="aPkHint">未配置</span>；留空则保持原私钥不变）</span><textarea id="a_priv" rows="3" placeholder="粘贴应用私钥（留空不覆盖已有私钥）"></textarea></label>
-    <label class="fld"><span>支付宝公钥 RSA2（注意是「支付宝公钥」而非应用公钥）</span><textarea id="a_pub" rows="3" placeholder="粘贴支付宝公钥（用于回调验签）"></textarea></label>
-  </div>
-</div>
+</details>
 
 <div class="card">
   <div class="card-hd"><h2>3. 内部易支付（EPay）通信参数</h2></div>
@@ -1223,7 +1225,7 @@ _PAYMENT_MAIN = r"""
           <th>订单金额</th>
           <th>USDT 精确额 / 网络</th>
           <th>状态</th>
-          <th>链上 TX / 支付宝单号</th>
+          <th>链上 TX / 站内流水号</th>
           <th>创建时间</th>
           <th>操作</th>
         </tr>
@@ -1267,7 +1269,7 @@ function fillPayCfg(c){
   $('a_priv').value = '';
   $('aPkHint').textContent = (c.alipay && c.alipay.has_private_key) ? c.alipay.private_key_hint : '未配置';
   $('u_enabled').checked = !!(c.usdt && c.usdt.enabled);
-  $('u_rate').value = (c.usdt && c.usdt.usdt_cny_rate) || 7.3;
+  $('u_rate').value = (c.usdt && c.usdt.usdt_cny_rate) || 1;
   $('u_tronkey').value = (c.usdt && c.usdt.trongrid_api_key) || '';
   const addrs = (c.usdt && c.usdt.addresses) || {};
   $('u_trc20').value = addrs.trc20 || '';
@@ -1300,7 +1302,7 @@ function collectPayPayload(){
     },
     usdt: {
       enabled: $('u_enabled').checked,
-      usdt_cny_rate: parseFloat($('u_rate').value) || 7.3,
+      usdt_cny_rate: parseFloat($('u_rate').value) || 1,
       trongrid_api_key: $('u_tronkey').value.trim(),
       gate_qr_text: $('u_gate_qr_text').value.trim(),
       gate_qr_image: GATE_QR_IMG_VAL,
@@ -1357,7 +1359,7 @@ async function loadOrders(){
       return `<tr>
         <td class="mono">${esc(o.out_trade_no)}</td>
         <td>${payBadge}</td>
-        <td class="mono">¥${esc(o.money)}</td>
+        <td class="mono">${esc(o.money)} U</td>
         <td>${usdtInfo}</td>
         <td><span class="badge ${stCls}">${stTxt}</span>${claimTag}</td>
         <td class="mono" title="${esc(o.tx_hash || '')}">${esc(txShort)}</td>
@@ -1418,6 +1420,12 @@ async function syncNewApiPay(){
       ['EpayId', PAY_CFG.epay_pid],
       ['EpayKey', PAY_CFG.epay_key],
       ['PayMethods', JSON.stringify(methods)],
+      ['Price', '1'],
+      ['USDExchangeRate', '1'],
+      ['DisplayInCurrencyEnabled', 'true'],
+      ['general_setting.quota_display_type', 'CUSTOM'],
+      ['general_setting.custom_currency_symbol', 'U'],
+      ['general_setting.custom_currency_exchange_rate', '1'],
     ];
     for(const [k, v] of pairs){
       const r = await authFetch('/api/option/', {

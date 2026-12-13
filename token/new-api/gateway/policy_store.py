@@ -205,8 +205,8 @@ def default_policy():
             },
         },
         'billing': {
-            # 汇率（与 new-api 系统选项 USDExchangeRate 保持一致，供元/1M 显示与换算）
-            'usd_exchange_rate': 7.3,
+            # 纯 U (USDT) 1:1 结算基准汇率（与 new-api Price=1 / USDExchangeRate=1 一致）
+            'usd_exchange_rate': 1.0,
             # 每个模型独立控制：前台展示价（低倍率） vs 后台真实扣费价（管理员可调）
             'models': {
                 m['id']: {

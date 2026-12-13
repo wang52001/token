@@ -374,7 +374,7 @@ WALLET_WIDGET_JS = r"""(function(){
   async function createOrder(){
     const amt = parseFloat(STATE.amount);
     if(!isFinite(amt) || amt < 1){
-      STATE.error = '充值金额最低为 1 USDT（$1），请重新输入。';
+      STATE.error = '充值金额最低为 1 U（USDT），请重新输入。';
       render();
       return;
     }
@@ -499,7 +499,7 @@ WALLET_WIDGET_JS = r"""(function(){
   function renderAmountControls(unitLabel, subHtml){
     const pills = QUICK_AMTS.map(function(v){
       const act = Number(STATE.amount) === v ? ' active' : '';
-      return '<button type="button" class="gw-pill' + act + '" data-gw-amt="' + v + '">$' + v + '</button>';
+      return '<button type="button" class="gw-pill' + act + '" data-gw-amt="' + v + '">' + v + ' U</button>';
     }).join('');
     return '<div class="gw-amt-row">'
       + '<div class="gw-amt-input-wrap">'
@@ -565,7 +565,7 @@ WALLET_WIDGET_JS = r"""(function(){
     return '<div class="gw-panel">'
       + '<div class="gw-step">'
       + '<div class="gw-step-hd"><span class="gw-num">1</span><span class="gw-step-t">输入充值金额</span><span class="gw-step-s">单位 USDT，最低 1 USDT</span></div>'
-      + renderAmountControls('USDT', '0% 平台手续费 · 预计到账余额 <b>$' + amtNum.toFixed(2) + '</b>')
+      + renderAmountControls('USDT', '0% 平台手续费 · 预计到账余额 <b>' + amtNum.toFixed(2) + ' U</b>')
       + '</div>'
       + '<div class="gw-step">'
       + '<div class="gw-step-hd"><span class="gw-num">2</span><span class="gw-step-t">选择网络</span><span class="gw-step-s">交易所的提币页里也叫「网络」或「链」，两边必须选同一个</span></div>'
@@ -624,7 +624,7 @@ WALLET_WIDGET_JS = r"""(function(){
     return '<div class="gw-panel">'
       + '<div class="gw-step">'
       + '<div class="gw-step-hd"><span class="gw-num">1</span><span class="gw-step-t">输入充值金额</span><span class="gw-step-s">单位 USDT，最低 1</span></div>'
-      + renderAmountControls('USDT', '免网络费（0 Gas）· 0% 平台费 · 预计到账余额 <b>$' + amtNum.toFixed(2) + '</b>')
+      + renderAmountControls('USDT', '免网络费（0 Gas）· 0% 平台费 · 预计到账余额 <b>' + amtNum.toFixed(2) + ' U</b>')
       + '<div style="margin-top:12px"><button type="button" class="gw-btn pri" id="__gwGenBtn"' + (STATE.loading ? ' disabled' : '') + '>'
       + qrIcon + '<span>' + (STATE.loading ? '正在生成付款码…' : (ord ? '重新生成付款码' : '生成付款码')) + '</span></button></div>'
       + (STATE.error ? '<div class="gw-err-msg">' + esc(STATE.error) + '</div>' : '')
@@ -648,26 +648,24 @@ WALLET_WIDGET_JS = r"""(function(){
 
   function renderAlipayPanel(info){
     const amtNum = Math.max(0, parseFloat(STATE.amount) || 0);
-    const cny = (amtNum * (info.usdt_cny_rate || 7.3)).toFixed(2);
     const ord = STATE.orders.alipay;
     const qrIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 20h2"/></svg>';
 
-    let box = '<div class="gw-placeholder">点击「生成付款码」后，这里会直接显示支付宝收款二维码。</div>';
+    let box = '<div class="gw-placeholder">点击「生成付款码」后，这里会直接显示收款二维码。</div>';
     if(ord){
       box = '<div class="gw-qr-card">'
         + '<div class="gw-qr-box">' + renderQrVisual(ord) + '</div>'
         + '<div class="gw-qr-info">'
-        + '<div class="gw-kv-lbl">支付宝扫码应付</div>'
-        + '<div class="gw-exact-row"><span class="gw-exact-val">¥ ' + esc(ord.money) + '</span></div>'
-        + '<div class="gw-actions"><a class="gw-btn sm pri" style="text-decoration:none" href="alipays://platformapi/startapp?saId=10000007&qrcode=' + encodeURIComponent(ord.qr_code || '') + '">手机端拉起支付宝 App</a>'
-        + '<span class="gw-meta-note">订单: ' + esc(ord.out_trade_no) + '</span></div>'
+        + '<div class="gw-kv-lbl">订单结算金额</div>'
+        + '<div class="gw-exact-row"><span class="gw-exact-val">' + esc(ord.money) + ' U</span></div>'
+        + '<div class="gw-actions"><span class="gw-meta-note">订单: ' + esc(ord.out_trade_no) + '</span></div>'
         + '</div></div>';
     }
 
     return '<div class="gw-panel">'
       + '<div class="gw-step">'
-      + '<div class="gw-step-hd"><span class="gw-num">1</span><span class="gw-step-t">输入充值额度</span><span class="gw-step-s">单位 USD，按汇率折算人民币付款</span></div>'
-      + renderAmountControls('USD', '折合人民币约 <b>¥' + cny + '</b> · 预计到账余额 <b>$' + amtNum.toFixed(2) + '</b>')
+      + '<div class="gw-step-hd"><span class="gw-num">1</span><span class="gw-step-t">输入充值额度</span><span class="gw-step-s">单位 U（USDT）</span></div>'
+      + renderAmountControls('U', '预计到账余额 <b>' + amtNum.toFixed(2) + ' U</b>')
       + '<div style="margin-top:12px"><button type="button" class="gw-btn pri" id="__gwGenBtn"' + (STATE.loading ? ' disabled' : '') + '>'
       + qrIcon + '<span>' + (STATE.loading ? '正在生成付款码…' : '生成付款码') + '</span></button></div>'
       + (STATE.error ? '<div class="gw-err-msg">' + esc(STATE.error) + '</div>' : '')
@@ -754,7 +752,7 @@ WALLET_WIDGET_JS = r"""(function(){
         const v = parseFloat(amtIn.value);
         STATE.amount = isFinite(v) ? v : '';
         const calcB = root.querySelector('.gw-calc b:last-child');
-        if(calcB) calcB.textContent = '$' + (isFinite(v) && v > 0 ? v : 0).toFixed(2);
+        if(calcB) calcB.textContent = (isFinite(v) && v > 0 ? v : 0).toFixed(2) + ' U';
       });
     }
     root.querySelectorAll('[data-gw-net]').forEach(function(el){

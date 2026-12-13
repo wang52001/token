@@ -128,9 +128,9 @@ def _default_config():
                     'USDT_POLYGON_ADDRESS', 'USDT_ARBITRUM_ADDRESS',
                     'GATE_UID', 'GATE_QR_TEXT')
             )),
-            # new-api 易支付下单时传给网关的 money = 充值额度(USD) × new-api Price(默认7.3人民币)
-            # usdt_cny_rate 表示 1 USDT 折合多少 money（人民币），默认 7.3 → 充 $10 付 10.00 USDT
-            'usdt_cny_rate': float(os.environ.get('USDT_CNY_RATE') or '7.3'),
+            # new-api 易支付下单时传给网关的 money = 充值额度(U) × new-api Price(纯 U 结算为 1)
+            # usdt_cny_rate 表示 1 USDT 折合多少订单金额，纯 U 结算默认 1 → 充 10 U 付 10.00 USDT
+            'usdt_cny_rate': float(os.environ.get('USDT_CNY_RATE') or '1'),
             'trongrid_api_key': (os.environ.get('TRONGRID_API_KEY') or '').strip(),
             'gate_qr_text': (os.environ.get('GATE_QR_TEXT') or '').strip(),
             'gate_qr_image': (os.environ.get('GATE_QR_IMAGE') or '').strip(),
@@ -643,7 +643,7 @@ def create_or_get_order(epay_params, cfg=None):
             nets = active_usdt_networks(cfg)
             if not nets:
                 return None, '管理员尚未配置任何 USDT / Gate 收款信息，请稍后再试'
-            rate = float(cfg['usdt'].get('usdt_cny_rate') or 7.3)
+            rate = float(cfg['usdt'].get('usdt_cny_rate') or 1.0)
             base_usdt = round(money / rate, 2) if rate > 0 else money
             chosen = None
             if pay_type == 'gate':

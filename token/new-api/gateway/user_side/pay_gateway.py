@@ -279,7 +279,7 @@ function render(){{
     $('alipayFields').style.display = 'none';
     $('amtLabel').textContent = isGate ? 'Gate 站内应付（0 手续费）' : '应付 USDT 精确金额';
     $('amtVal').textContent = O.usdt_amount + ' USDT';
-    $('amtSub').textContent = '对应订单金额 ¥' + O.money + ' · 请务必核对两位小数';
+    $('amtSub').textContent = '到账额度 ' + O.money + ' U · 请务必核对两位小数';
     $('fAmt').textContent = O.usdt_amount;
     $('fAddr').textContent = O.usdt_address || '-';
     $('fAddrField').style.display = (O.usdt_address ? 'block' : 'none');
@@ -322,7 +322,7 @@ function render(){{
     $('usdtFields').style.display = 'none';
     $('alipayFields').style.display = 'block';
     $('amtLabel').textContent = '支付宝扫码应付';
-    $('amtVal').textContent = '¥ ' + O.money;
+    $('amtVal').textContent = O.money + ' U';
     $('amtSub').textContent = O.name || '账户充值';
     $('btnAlipayApp').href = 'alipays://platformapi/startapp?saId=10000007&qrcode=' + encodeURIComponent(O.qr_code || '');
   }}
@@ -462,7 +462,7 @@ def handle(handler, method, path, body):
             'success': True,
             'data': {
                 'usdt_enabled': bool(cfg['usdt']['enabled'] and len(nets) > 0),
-                'usdt_cny_rate': float(cfg['usdt'].get('usdt_cny_rate') or 7.3),
+                'usdt_cny_rate': float(cfg['usdt'].get('usdt_cny_rate') or 1.0),
                 'order_expire_minutes': int(cfg.get('order_expire_minutes') or 20),
                 'gate_enabled': any(k == 'gate_internal' for k, _, _ in nets),
                 'gate_uid': ((cfg['usdt'].get('addresses') or {}).get('gate_internal') or '').strip(),
