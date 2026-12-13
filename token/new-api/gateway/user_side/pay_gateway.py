@@ -79,7 +79,7 @@ def _render_error_page(title, message, return_url='/wallet'):
     return page.encode('utf-8')
 
 
-def _render_cashier_page(order, cfg):
+def _render_cashier_page(order, cfg, embed=False):
     is_usdt = (order.get('type') in ('usdt', 'gate'))
     qr_svg = payment_store.render_qr_svg(order.get('qr_code') or '')
     usdt_nets = [
@@ -111,9 +111,11 @@ def _render_cashier_page(order, cfg):
         'gate_has_qr_text': gate_has_qr_text,
         'gate_auto_watch': gate_auto_watch,
         'payer_note': order.get('payer_note') or '',
+        'embed': bool(embed),
     }
     init_json = json.dumps(init_data, ensure_ascii=False)
     title = 'Gate / USDT 收银台' if is_usdt else '支付宝收银台'
+    body_cls = ' class="embed"' if embed else ''
 
     page = f"""<!doctype html>
 <html lang="zh-CN" class="dark">
@@ -170,9 +172,23 @@ def _render_cashier_page(order, cfg):
   .foot a{{color:#93c5fd;text-decoration:none}}
   .toast{{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#222;
     border:1px solid rgba(34,197,94,.45);color:#86efac;padding:8px 14px;border-radius:8px;font-size:12.5px;display:none}}
+  body.embed{{display:block;min-height:auto;background:#181818;padding:0}}
+  body.embed .wrap{{max-width:none;border:none;border-radius:0;padding:18px 20px 16px}}
+  body.embed .hd{{padding-bottom:10px;margin-bottom:10px;padding-right:32px}}
+  body.embed .amt-box{{margin:4px 0 10px}}
+  body.embed .amt-val{{font-size:28px;margin:2px 0}}
+  body.embed .nets{{margin:0 0 10px}}
+  body.embed .qr-wrap{{margin:8px 0 12px}}
+  body.embed .qr-box{{width:192px;height:192px;padding:10px}}
+  body.embed .qr-box svg,body.embed .qr-box img{{width:172px;height:172px}}
+  body.embed .field{{padding:8px 10px;margin-bottom:8px}}
+  body.embed .warn-box{{padding:8px 10px;margin:8px 0}}
+  body.embed .status{{margin-top:8px;padding:8px 10px}}
+  body.embed .foot{{margin-top:10px}}
+  body.embed #retLink{{display:none}}
 </style>
 </head>
-<body>
+<body{body_cls}>
 <div class="wrap">
   <div class="hd">
     <h1>{title}</h1>
@@ -311,27 +327,40 @@ function render(){{
   }}
   updateStatusUI();
 }}
+function notifyParentHeight(){{
+  if(!O.embed || window.parent === window) return;
+  try{{
+    const h = document.documentElement.scrollHeight || document.body.scrollHeight || 620;
+    window.parent.postMessage({{type:'gw-pay-height', height:h}}, window.location.origin);
+  }}catch(_){{}}
+}}
 function updateStatusUI(){{
   const box = $('stBox');
   const isGateManual = ((O.type === 'usdt' || O.type === 'gate') && O.usdt_network === 'gate_internal' && !O.gate_auto_watch);
   if(O.status === 'paid'){{
     box.className = 'status ok';
-    box.textContent = '支付成功！余额已自动入账，正在跳回钱包…';
+    box.textContent = '支付成功！余额已自动入账，正在刷新钱包…';
     $('gateClaimBox').style.display = 'none';
-    setTimeout(() => {{ location.href = O.return_url || '/wallet'; }}, 1800);
+    setTimeout(() => {{
+      if(O.embed && window.parent !== window){{
+        try{{ window.parent.postMessage({{type:'gw-pay-paid'}}, window.location.origin); return; }}catch(_){{}}
+      }}
+      location.href = O.return_url || '/wallet';
+    }}, 1600);
   }}else if(O.status === 'expired'){{
     box.className = 'status err';
-    box.textContent = '订单已超时关闭，请返回钱包重新发起充值（切勿再向本单转账）。';
+    box.textContent = '订单已超时关闭，请关闭弹窗重新发起充值（切勿再向本单转账）。';
     $('gateClaimBox').style.display = 'none';
   }}else if(isGateManual){{
     box.className = 'status';
     box.textContent = O.payer_note
-      ? '已登记转账通知，管理员确认后本页自动跳转入账…'
+      ? '已登记转账通知，管理员确认后本页自动入账…'
       : '等待 Gate 站内 0 手续费转账中…（转完请点上方「我已完成转账」）';
   }}else{{
     box.className = 'status';
     box.textContent = '等待支付中…（系统每 3 秒自动核验到账）';
   }}
+  notifyParentHeight();
 }}
 async function submitClaim(){{
   if(O.status !== 'pending') return;
@@ -420,6 +449,7 @@ def handle(handler, method, path, body):
             _send_json(handler, 405, {'message': 'Method Not Allowed'})
             return
         params = _parse_params(path, body)
+        embed = (params.pop('embed', '') == '1')
         cfg = payment_store.load_config()
         if not payment_store.epay_verify(params, cfg['epay_key']):
             _send(handler, 400, 'text/html; charset=utf-8',
@@ -430,7 +460,7 @@ def handle(handler, method, path, body):
             _send(handler, 400, 'text/html; charset=utf-8',
                   _render_error_page('无法创建支付订单', err or '未知错误', params.get('return_url')))
             return
-        html = _render_cashier_page(order, cfg)
+        html = _render_cashier_page(order, cfg, embed=embed)
         _send(handler, 200, 'text/html; charset=utf-8', b'' if method == 'HEAD' else html)
         return
 
