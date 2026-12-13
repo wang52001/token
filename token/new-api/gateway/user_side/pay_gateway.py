@@ -80,12 +80,18 @@ def _render_error_page(title, message, return_url='/wallet'):
 
 
 def _render_cashier_page(order, cfg):
-    is_usdt = (order.get('type') == 'usdt')
+    is_usdt = (order.get('type') in ('usdt', 'gate'))
     qr_svg = payment_store.render_qr_svg(order.get('qr_code') or '')
     usdt_nets = [
         {'key': k, 'label': meta['label'], 'short': meta['short']}
         for k, _, meta in payment_store.active_usdt_networks(cfg)
     ] if is_usdt else []
+    gate_qr_img = (cfg['usdt'].get('gate_qr_image') or '').strip() if is_usdt else ''
+    gate_has_qr_text = bool((cfg['usdt'].get('gate_qr_text') or '').strip()) if is_usdt else False
+    gate_auto_watch = bool(
+        (cfg['usdt'].get('gate_api_key') or '').strip()
+        and (cfg['usdt'].get('gate_api_secret') or '').strip()
+    ) if is_usdt else False
 
     init_data = {
         'out_trade_no': order['out_trade_no'],
@@ -101,9 +107,13 @@ def _render_cashier_page(order, cfg):
         'usdt_address': order.get('usdt_address') or '',
         'usdt_amount': order.get('usdt_amount') or '',
         'usdt_networks': usdt_nets,
+        'gate_qr_image': gate_qr_img,
+        'gate_has_qr_text': gate_has_qr_text,
+        'gate_auto_watch': gate_auto_watch,
+        'payer_note': order.get('payer_note') or '',
     }
     init_json = json.dumps(init_data, ensure_ascii=False)
-    title = 'USDT 虚拟货币收银台' if is_usdt else '支付宝收银台'
+    title = 'Gate / USDT 收银台' if is_usdt else '支付宝收银台'
 
     page = f"""<!doctype html>
 <html lang="zh-CN" class="dark">
@@ -130,11 +140,17 @@ def _render_cashier_page(order, cfg):
   .nets{{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin:0 0 14px}}
   .net-btn{{border:1px solid var(--line2);background:#141414;color:#d4d4d4;padding:6px 12px;
     border-radius:7px;font-size:12.5px;font-weight:500;cursor:pointer}}
+  .net-btn.zero-fee{{border-color:rgba(34,197,94,.45);color:#86efac}}
   .net-btn.active{{background:var(--pri);border-color:var(--pri);color:#fff}}
+  .net-btn.zero-fee.active{{background:#15803d;border-color:#22c55e;color:#fff}}
   .qr-wrap{{display:flex;justify-content:center;margin:12px 0 16px}}
   .qr-box{{background:#fff;padding:12px;border-radius:10px;width:216px;height:216px;
-    display:flex;align-items:center;justify-content:center}}
-  .qr-box svg{{width:192px;height:192px;display:block}}
+    display:flex;align-items:center;justify-content:center;overflow:hidden}}
+  .qr-box svg,.qr-box img{{width:192px;height:192px;display:block;object-fit:contain}}
+  .claim-box{{background:#141414;border:1px solid var(--line2);border-radius:8px;padding:10px 12px;margin-top:10px}}
+  .claim-row{{display:flex;gap:8px;margin-top:8px}}
+  .claim-in{{flex:1;height:34px;border-radius:6px;border:1px solid var(--line2);background:#121212;color:#f3f3f3;padding:0 10px;font-size:12.5px;outline:none}}
+  .claim-in:focus{{border-color:var(--pri)}}
   .field{{background:#121212;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:10px}}
   .field .k{{font-size:11.5px;color:var(--muted);margin-bottom:4px}}
   .field .v-row{{display:flex;justify-content:space-between;align-items:center;gap:8px}}
@@ -178,13 +194,20 @@ def _render_cashier_page(order, cfg):
       <div class="k">精确转账金额（务必含小数尾数，否则无法自动识别）</div>
       <div class="v-row"><span class="mono" id="fAmt" style="color:#fde047;font-weight:700;font-size:14px">-</span><button class="btn" id="btnCopyAmt">复制金额</button></div>
     </div>
-    <div class="field">
+    <div class="field" id="fAddrField">
       <div class="k" id="fAddrLabel">USDT 收款地址</div>
       <div class="v-row"><span class="mono" id="fAddr">-</span><button class="btn" id="btnCopyAddr">复制地址</button></div>
     </div>
-    <div class="warn-box">
+    <div class="warn-box" id="usdtWarn">
       1. 请选择与上方一致的网络转账 <b>USDT</b>，切勿跨链转错；<br>
       2. 必须按 <b>精确金额</b>（含最后两位小数）到账，链上确认后系统自动秒充余额（通常 10–60 秒）。
+    </div>
+    <div class="claim-box" id="gateClaimBox" style="display:none">
+      <div style="font-size:12px;color:#d4d4d4">Gate 站内转账完成后点下方按钮，方便后台立即核验入账：</div>
+      <div class="claim-row">
+        <input class="claim-in" id="claimNote" maxlength="80" placeholder="选填：你的 Gate UID 或转账备注">
+        <button class="btn" id="btnClaim" style="height:34px;background:#15803d;border-color:#22c55e;color:#fff">我已完成转账</button>
+      </div>
     </div>
   </div>
 
@@ -215,30 +238,64 @@ async function copyStr(s, tip){{
     ta.select(); document.execCommand('copy'); ta.remove(); toast(tip || '已复制');
   }}
 }}
+function escHtml(s){{
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+}}
 function render(){{
   $('ordId').textContent = '订单: ' + O.out_trade_no;
   $('retLink').href = O.return_url || '/wallet';
-  if(O.qr_svg){{
+  const isUsdtFamily = (O.type === 'usdt' || O.type === 'gate');
+  const isGate = (isUsdtFamily && O.usdt_network === 'gate_internal');
+  if(isGate && O.gate_qr_image){{
+    $('qrBox').innerHTML = '';
+    const img = document.createElement('img');
+    img.src = O.gate_qr_image;
+    img.alt = 'Gate 个人收款码';
+    $('qrBox').appendChild(img);
+  }}else if(O.qr_svg){{
     $('qrBox').innerHTML = O.qr_svg;
   }}else{{
-    $('qrBox').innerHTML = '<div style="color:#111;font-size:11px;word-break:break-all;padding:6px">' + (O.qr_code || '无二维码') + '</div>';
+    $('qrBox').innerHTML = '<div style="color:#111;font-size:11px;word-break:break-all;padding:6px">' + escHtml(O.qr_code || '无二维码') + '</div>';
   }}
-  if(O.type === 'usdt'){{
+  if(isUsdtFamily){{
     $('usdtFields').style.display = 'block';
     $('alipayFields').style.display = 'none';
-    $('amtLabel').textContent = '应付 USDT 精确金额';
+    $('amtLabel').textContent = isGate ? 'Gate 站内应付（0 手续费）' : '应付 USDT 精确金额';
     $('amtVal').textContent = O.usdt_amount + ' USDT';
-    $('amtSub').textContent = '对应订单金额 ¥' + O.money + ' · 请务必核对小数位';
+    $('amtSub').textContent = '对应订单金额 ¥' + O.money + ' · 请务必核对两位小数';
     $('fAmt').textContent = O.usdt_amount;
-    $('fAddr').textContent = O.usdt_address;
+    $('fAddr').textContent = O.usdt_address || '-';
+    $('fAddrField').style.display = (O.usdt_address ? 'block' : 'none');
     const curNet = (O.usdt_networks || []).find(n => n.key === O.usdt_network);
-    $('fAddrLabel').textContent = '收款地址 · ' + (curNet ? curNet.label : O.usdt_network.toUpperCase());
+    if(isGate){{
+      $('fAddrLabel').textContent = 'Gate 收款 UID（同站划转 · 0 手续费秒到）';
+      $('btnCopyAddr').textContent = '复制 UID';
+      const hasCustomQr = !!(O.gate_qr_image || O.gate_has_qr_text);
+      const step1 = hasCustomQr
+        ? '1. 打开 <b>Gate App 扫一扫</b> 扫描上方收款码' + (O.usdt_address ? ('，或进入「资产 → 提现 → 免费转账」填入 UID <b>' + escHtml(O.usdt_address) + '</b>') : '') + '；'
+        : '1. 打开 <b>Gate App / 网页版</b> → 资产 → 提现 → <b>站内免费转账（UID）</b>，填入收款 UID <b>' + escHtml(O.usdt_address) + '</b>（或直接扫码）；';
+      const step3 = O.gate_auto_watch
+        ? '3. 已开启 Gate 站内自动查账，转账后约 10 秒内自动入账。'
+        : '3. 建议转账备注填写订单号，完成后点击下方「我已完成转账」通知核验。';
+      $('usdtWarn').innerHTML = step1 + '<br>2. 务必转入上方 <b>精确 USDT 金额</b>（含两位小数），Gate 同站划转 <b>0 手续费</b>秒到；<br>' + step3;
+      const showClaim = (!O.gate_auto_watch && O.status === 'pending');
+      $('gateClaimBox').style.display = showClaim ? 'block' : 'none';
+      if(O.payer_note){{
+        $('claimNote').value = O.payer_note;
+        $('btnClaim').textContent = '已通知核验';
+      }}
+    }}else{{
+      $('fAddrLabel').textContent = '收款地址 · ' + (curNet ? curNet.label : O.usdt_network.toUpperCase());
+      $('btnCopyAddr').textContent = '复制地址';
+      $('usdtWarn').innerHTML = '1. 请选择与上方一致的网络转账 <b>USDT</b>，切勿跨链转错；<br>2. 必须按 <b>精确金额</b>（含最后两位小数）到账，链上确认后系统自动秒充余额（通常 10–60 秒）。';
+      $('gateClaimBox').style.display = 'none';
+    }}
     if((O.usdt_networks || []).length > 1){{
       $('netTabs').style.display = 'flex';
       $('netTabs').innerHTML = '';
       for(const n of O.usdt_networks){{
         const b = document.createElement('button');
-        b.className = 'net-btn' + (n.key === O.usdt_network ? ' active' : '');
+        b.className = 'net-btn' + (n.key === 'gate_internal' ? ' zero-fee' : '') + (n.key === O.usdt_network ? ' active' : '');
         b.textContent = n.short;
         b.onclick = () => switchNet(n.key);
         $('netTabs').appendChild(b);
@@ -256,17 +313,43 @@ function render(){{
 }}
 function updateStatusUI(){{
   const box = $('stBox');
+  const isGateManual = ((O.type === 'usdt' || O.type === 'gate') && O.usdt_network === 'gate_internal' && !O.gate_auto_watch);
   if(O.status === 'paid'){{
     box.className = 'status ok';
     box.textContent = '支付成功！余额已自动入账，正在跳回钱包…';
+    $('gateClaimBox').style.display = 'none';
     setTimeout(() => {{ location.href = O.return_url || '/wallet'; }}, 1800);
   }}else if(O.status === 'expired'){{
     box.className = 'status err';
     box.textContent = '订单已超时关闭，请返回钱包重新发起充值（切勿再向本单转账）。';
+    $('gateClaimBox').style.display = 'none';
+  }}else if(isGateManual){{
+    box.className = 'status';
+    box.textContent = O.payer_note
+      ? '已登记转账通知，管理员确认后本页自动跳转入账…'
+      : '等待 Gate 站内 0 手续费转账中…（转完请点上方「我已完成转账」）';
   }}else{{
     box.className = 'status';
     box.textContent = '等待支付中…（系统每 3 秒自动核验到账）';
   }}
+}}
+async function submitClaim(){{
+  if(O.status !== 'pending') return;
+  $('btnClaim').disabled = true;
+  try{{
+    const r = await fetch('/pay/order/' + encodeURIComponent(O.out_trade_no) + '/claim', {{
+      method:'POST', headers:{{'Content-Type':'application/json'}},
+      body: JSON.stringify({{note: $('claimNote').value.trim()}})
+    }});
+    const j = await r.json();
+    if(r.ok && j.success){{
+      O.payer_note = (j.data && j.data.payer_note) || '已通知核验';
+      $('btnClaim').textContent = '已通知核验';
+      updateStatusUI();
+      toast('已通知后台核验，到账后本页将自动更新');
+    }}
+  }}catch(_){{}}
+  finally{{ $('btnClaim').disabled = false; }}
 }}
 async function switchNet(net){{
   if(O.status !== 'pending' || net === O.usdt_network) return;
@@ -279,7 +362,8 @@ async function switchNet(net){{
     if(r.ok && j.success){{
       Object.assign(O, j.data);
       render();
-      toast('已切换网络：' + net.toUpperCase());
+      const netObj = (O.usdt_networks || []).find(n => n.key === net);
+      toast('已切换：' + (netObj ? netObj.short : net.toUpperCase()));
     }}
   }}catch(_){{}}
 }}
@@ -312,7 +396,8 @@ async function poll(){{
   setTimeout(poll, 3000);
 }}
 $('btnCopyAmt').addEventListener('click', () => copyStr(O.usdt_amount, '已复制精确金额：' + O.usdt_amount));
-$('btnCopyAddr').addEventListener('click', () => copyStr(O.usdt_address, '已复制收款地址'));
+$('btnCopyAddr').addEventListener('click', () => copyStr(O.usdt_address, O.usdt_network === 'gate_internal' ? ('已复制 Gate UID：' + O.usdt_address) : '已复制收款地址'));
+$('btnClaim').addEventListener('click', submitClaim);
 render();
 tickTimer();
 setInterval(tickTimer, 1000);
@@ -387,13 +472,33 @@ def handle(handler, method, path, body):
     # 3. 订单状态轮询 & USDT 切换网络
     if bare.startswith('/pay/order/'):
         rest = bare[len('/pay/order/'):]
+        if rest.endswith('/claim') and method == 'POST':
+            out_trade_no = urllib.parse.unquote(rest[:-len('/claim')])
+            try:
+                req_obj = json.loads(body or b'{}')
+            except Exception:
+                req_obj = {}
+            order, err = payment_store.claim_order_paid(out_trade_no, req_obj.get('note') or '')
+            if err or not order:
+                _send_json(handler, 400, {'success': False, 'message': err or '登记失败'})
+                return
+            _send_json(handler, 200, {
+                'success': True,
+                'data': {
+                    'out_trade_no': order['out_trade_no'],
+                    'payer_note': order.get('payer_note') or '',
+                    'claimed_at': order.get('claimed_at') or 0,
+                },
+            })
+            return
         if rest.endswith('/network') and method == 'POST':
             out_trade_no = urllib.parse.unquote(rest[:-len('/network')])
             try:
                 req_obj = json.loads(body or b'{}')
             except Exception:
                 req_obj = {}
-            order, err = payment_store.switch_usdt_network(out_trade_no, req_obj.get('network'))
+            cfg = payment_store.load_config()
+            order, err = payment_store.switch_usdt_network(out_trade_no, req_obj.get('network'), cfg=cfg)
             if err or not order:
                 _send_json(handler, 400, {'success': False, 'message': err or '切换失败'})
                 return
@@ -405,6 +510,9 @@ def handle(handler, method, path, body):
                     'usdt_amount': order['usdt_amount'],
                     'qr_code': order['qr_code'],
                     'qr_svg': payment_store.render_qr_svg(order['qr_code']),
+                    'gate_qr_image': (cfg['usdt'].get('gate_qr_image') or '').strip(),
+                    'gate_has_qr_text': bool((cfg['usdt'].get('gate_qr_text') or '').strip()),
+                    'gate_auto_watch': bool((cfg['usdt'].get('gate_api_key') or '').strip() and (cfg['usdt'].get('gate_api_secret') or '').strip()),
                 },
             })
             return

@@ -1152,6 +1152,35 @@ _PAYMENT_MAIN = r"""
     <label class="fld"><span>1 USDT 折合订单金额（与 new-api Price 汇率一致，默认 7.3）</span><input type="number" step="0.01" id="u_rate" value="7.3"></label>
     <label class="fld"><span>TronGrid API Key（可选，留空也可免费监听 TRC20）</span><input type="text" id="u_tronkey" placeholder="可选：高并发时填写可提高 TronGrid 限额"></label>
   </div>
+  <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <b style="font-size:13.5px;color:#86efac">Gate 站内划转（扫码 / UID · 0 手续费秒到）</b>
+      <span id="gateWatchBadge" class="badge b-oth">手动核验模式</span>
+    </div>
+    <div class="tiny" style="margin:0 0 12px">
+      填好 Gate UID 后，用户端钱包会显示「Gate 扫码 (0手续费)」入口，USDT 收银台也会出现「Gate 站内 · 0费」标签。如在手机 Gate App 保存了「Gate Pay 个人收款码」截图，可在下方一键上传替换默认 UID 二维码；如需 0 手续费站内转账也全自动入账，可填一个 <b>仅勾选钱包只读权限</b> 的 Gate API Key（严禁勾提币和交易权限）。
+    </div>
+    <div class="grid2">
+      <label class="fld"><span>Gate 收款 UID（纯数字，留空则不开放 Gate 站内通道）</span><input type="text" id="u_gate_uid" placeholder="例如：63052608"></label>
+      <label class="fld"><span>Gate 个人收款码二维码原文（可选，优先级次于上传图片）</span><input type="text" id="u_gate_qr_text" placeholder="可选：粘贴从 Gate App 收款码解析出的链接/文本"></label>
+      <div class="fld">
+        <span>Gate App 个人收款码截图（可选：上传后收银台直接展示该收款码）</span>
+        <div class="row" style="gap:8px;align-items:center">
+          <input type="file" id="u_gate_qr_file" accept="image/png,image/jpeg,image/webp" style="max-width:220px;font-size:12px">
+          <button type="button" class="btn sm" id="btnClearGateImg">清除图片</button>
+        </div>
+        <div id="gateQrPreviewWrap" style="display:none;margin-top:8px">
+          <img id="gateQrPreview" alt="Gate 收款码预览" style="width:96px;height:96px;border-radius:6px;background:#fff;padding:4px;object-fit:contain;border:1px solid var(--line2)">
+        </div>
+      </div>
+      <div class="fld">
+        <span>Gate 只读 API（可选：开启同站划转全自动 6 秒入账）</span>
+        <input type="text" id="u_gate_key" placeholder="Gate API Key（仅勾钱包只读权限）" style="margin-bottom:6px">
+        <input type="password" id="u_gate_sec" placeholder="Gate API Secret（留空保持不变）">
+        <div class="tiny" id="gSecHint">未配置（仅手动补单模式）</div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div class="card">
@@ -1207,6 +1236,17 @@ _PAYMENT_MAIN = r"""
 
 _PAYMENT_JS = r"""
 let PAY_CFG = null;
+let GATE_QR_IMG_VAL = '';
+function setGateQrPreview(src){
+  GATE_QR_IMG_VAL = src || '';
+  if(GATE_QR_IMG_VAL){
+    $('gateQrPreview').src = GATE_QR_IMG_VAL;
+    $('gateQrPreviewWrap').style.display = 'block';
+  }else{
+    $('gateQrPreview').removeAttribute('src');
+    $('gateQrPreviewWrap').style.display = 'none';
+  }
+}
 function fmtTs(ts){
   if(!ts) return '-';
   const d = new Date(Number(ts) * 1000);
@@ -1234,6 +1274,17 @@ function fillPayCfg(c){
   $('u_bsc').value = addrs.bsc || '';
   $('u_polygon').value = addrs.polygon || '';
   $('u_arbitrum').value = addrs.arbitrum || '';
+  $('u_gate_uid').value = addrs.gate_internal || '';
+  $('u_gate_qr_text').value = (c.usdt && c.usdt.gate_qr_text) || '';
+  setGateQrPreview((c.usdt && c.usdt.gate_qr_image) || '');
+  $('u_gate_key').value = (c.usdt && c.usdt.gate_api_key) || '';
+  $('u_gate_sec').value = '';
+  $('gSecHint').textContent = (c.usdt && c.usdt.has_gate_api_secret)
+    ? ('Secret ' + c.usdt.gate_api_secret_hint + '；留空不修改')
+    : '未配置（仅手动补单模式）';
+  const gw = !!(c.usdt && c.usdt.gate_auto_watch);
+  $('gateWatchBadge').className = 'badge ' + (gw ? 'b-cur' : 'b-oth');
+  $('gateWatchBadge').textContent = gw ? '已启用自动查账' : '手动核验模式';
 }
 function collectPayPayload(){
   return {
@@ -1251,8 +1302,13 @@ function collectPayPayload(){
       enabled: $('u_enabled').checked,
       usdt_cny_rate: parseFloat($('u_rate').value) || 7.3,
       trongrid_api_key: $('u_tronkey').value.trim(),
+      gate_qr_text: $('u_gate_qr_text').value.trim(),
+      gate_qr_image: GATE_QR_IMG_VAL,
+      gate_api_key: $('u_gate_key').value.trim(),
+      gate_api_secret: $('u_gate_sec').value.trim(),
       addresses: {
         trc20: $('u_trc20').value.trim(),
+        gate_internal: $('u_gate_uid').value.trim(),
         bsc: $('u_bsc').value.trim(),
         polygon: $('u_polygon').value.trim(),
         arbitrum: $('u_arbitrum').value.trim(),
@@ -1285,17 +1341,25 @@ async function loadOrders(){
     tb.innerHTML = list.map(o => {
       const stCls = o.status === 'paid' ? 'b-cur' : (o.status === 'expired' ? 'b-oth' : 'b-anthropic');
       const stTxt = o.status === 'paid' ? '已到账' : (o.status === 'expired' ? '已过期' : '待支付');
-      const usdtInfo = o.type === 'usdt' ? `<span class="mono">${esc(o.usdt_amount)} USDT</span><div class="tiny">${esc((o.usdt_network || '').toUpperCase())}</div>` : '-';
+      const isU = (o.type === 'usdt' || o.type === 'gate');
+      const netLbl = o.usdt_network === 'gate_internal' ? 'GATE 站内 (0费)' : (o.usdt_network || '').toUpperCase();
+      const usdtInfo = isU ? `<span class="mono">${esc(o.usdt_amount)} USDT</span><div class="tiny">${esc(netLbl)}</div>` : '-';
+      const payBadge = o.type === 'gate'
+        ? '<span class="badge b-cur">Gate 0费</span>'
+        : (o.type === 'usdt' ? '<span class="badge b-google">USDT</span>' : '<span class="badge b-openai">支付宝</span>');
+      const claimTag = (o.status === 'pending' && o.payer_note)
+        ? `<div class="tiny" style="color:#fde047;margin-top:2px" title="${esc(o.payer_note)}">已标已转: ${esc(o.payer_note.slice(0, 16))}</div>`
+        : '';
       const txShort = o.tx_hash ? (o.tx_hash.length > 18 ? o.tx_hash.slice(0, 10) + '…' + o.tx_hash.slice(-6) : o.tx_hash) : '-';
       const act = o.status === 'paid'
         ? '<span class="tiny">已完成</span>'
         : `<button class="btn sm warn" data-confirm="${esc(o.out_trade_no)}">手动补单</button>`;
       return `<tr>
         <td class="mono">${esc(o.out_trade_no)}</td>
-        <td><span class="badge ${o.type==='usdt'?'b-google':'b-openai'}">${o.type==='usdt'?'USDT':'支付宝'}</span></td>
+        <td>${payBadge}</td>
         <td class="mono">¥${esc(o.money)}</td>
         <td>${usdtInfo}</td>
-        <td><span class="badge ${stCls}">${stTxt}</span></td>
+        <td><span class="badge ${stCls}">${stTxt}</span>${claimTag}</td>
         <td class="mono" title="${esc(o.tx_hash || '')}">${esc(txShort)}</td>
         <td class="mono">${esc(fmtTs(o.created_at))}</td>
         <td>${act}</td>
@@ -1342,8 +1406,12 @@ async function syncNewApiPay(){
     if(PAY_CFG.alipay && PAY_CFG.alipay.enabled){
       methods.push({icon:'SiAlipay', name:'支付宝', type:'alipay'});
     }
-    if(PAY_CFG.usdt && PAY_CFG.usdt.enabled && (PAY_CFG.active_usdt_networks || []).length > 0){
-      methods.push({icon:'SiTether', name:'USDT (虚拟货币)', type:'usdt'});
+    const activeNets = PAY_CFG.active_usdt_networks || [];
+    if(PAY_CFG.usdt && PAY_CFG.usdt.enabled && activeNets.includes('gate_internal')){
+      methods.push({icon:'SiTether', name:'Gate 扫码 (0手续费)', type:'gate'});
+    }
+    if(PAY_CFG.usdt && PAY_CFG.usdt.enabled && activeNets.some(n => n !== 'gate_internal')){
+      methods.push({icon:'SiTether', name:'USDT (链上充值)', type:'usdt'});
     }
     const pairs = [
       ['PayAddress', PAY_CFG.pay_address],
@@ -1374,6 +1442,10 @@ function copyRenderEnv(){
     `USDT_ENABLED=${p.usdt.enabled ? 'true' : 'false'}`,
     `USDT_CNY_RATE=${p.usdt.usdt_cny_rate}`,
     `USDT_TRC20_ADDRESS=${p.usdt.addresses.trc20}`,
+    p.usdt.addresses.gate_internal ? `GATE_UID=${p.usdt.addresses.gate_internal}` : '',
+    p.usdt.gate_qr_text ? `GATE_QR_TEXT=${p.usdt.gate_qr_text}` : '',
+    p.usdt.gate_api_key ? `GATE_API_KEY=${p.usdt.gate_api_key}` : '',
+    p.usdt.gate_api_secret ? `GATE_API_SECRET=${p.usdt.gate_api_secret}` : '',
     `USDT_BSC_ADDRESS=${p.usdt.addresses.bsc}`,
     `USDT_POLYGON_ADDRESS=${p.usdt.addresses.polygon}`,
     `USDT_ARBITRUM_ADDRESS=${p.usdt.addresses.arbitrum}`,
@@ -1388,6 +1460,32 @@ function copyRenderEnv(){
     () => showMsg('复制失败，请手动保存配置', false)
   );
 }
+$('u_gate_qr_file').addEventListener('change', e => {
+  const f = e.target.files && e.target.files[0];
+  if(!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const maxD = 360;
+      const scale = Math.min(1, maxD / Math.max(img.width || 1, img.height || 1));
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(img.width * scale));
+      cv.height = Math.max(1, Math.round(img.height * scale));
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      const dataUrl = cv.toDataURL('image/png');
+      setGateQrPreview(dataUrl);
+      showMsg('已加载 Gate 收款码图片，点击「保存支付配置」后立即生效！', true);
+    };
+    img.src = rd.result;
+  };
+  rd.readAsDataURL(f);
+});
+$('btnClearGateImg').addEventListener('click', () => {
+  $('u_gate_qr_file').value = '';
+  setGateQrPreview('');
+  showMsg('已清除收款码图片（点击「保存支付配置」生效）', true);
+});
 $('btnReloadPay').addEventListener('click', () => { loadPayCfg(); loadOrders(); });
 $('btnReloadOrders').addEventListener('click', loadOrders);
 $('btnSavePay').addEventListener('click', savePayCfg);

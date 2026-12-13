@@ -42,6 +42,13 @@ USDT_NETWORKS = {
         'kind': 'tron',
         'api': 'https://api.trongrid.io',
     },
+    'gate_internal': {
+        'label': 'Gate 站内划转 (扫码 / UID · 0 手续费)',
+        'short': 'Gate 站内 · 0费',
+        'contract': '',
+        'decimals': 6,
+        'kind': 'gate',
+    },
     'bsc': {
         'label': 'BEP20 (BNB Smart Chain)',
         'short': 'BSC / BEP20',
@@ -118,14 +125,20 @@ def _default_config():
             'enabled': _env_bool('USDT_ENABLED', any(
                 os.environ.get(k) for k in (
                     'USDT_TRC20_ADDRESS', 'USDT_BSC_ADDRESS',
-                    'USDT_POLYGON_ADDRESS', 'USDT_ARBITRUM_ADDRESS')
+                    'USDT_POLYGON_ADDRESS', 'USDT_ARBITRUM_ADDRESS',
+                    'GATE_UID', 'GATE_QR_TEXT')
             )),
             # new-api 易支付下单时传给网关的 money = 充值额度(USD) × new-api Price(默认7.3人民币)
             # usdt_cny_rate 表示 1 USDT 折合多少 money（人民币），默认 7.3 → 充 $10 付 10.00 USDT
             'usdt_cny_rate': float(os.environ.get('USDT_CNY_RATE') or '7.3'),
             'trongrid_api_key': (os.environ.get('TRONGRID_API_KEY') or '').strip(),
+            'gate_qr_text': (os.environ.get('GATE_QR_TEXT') or '').strip(),
+            'gate_qr_image': (os.environ.get('GATE_QR_IMAGE') or '').strip(),
+            'gate_api_key': (os.environ.get('GATE_API_KEY') or '').strip(),
+            'gate_api_secret': (os.environ.get('GATE_API_SECRET') or '').strip(),
             'addresses': {
                 'trc20': (os.environ.get('USDT_TRC20_ADDRESS') or '').strip(),
+                'gate_internal': (os.environ.get('GATE_UID') or '').strip(),
                 'bsc': (os.environ.get('USDT_BSC_ADDRESS') or '').strip(),
                 'polygon': (os.environ.get('USDT_POLYGON_ADDRESS') or '').strip(),
                 'arbitrum': (os.environ.get('USDT_ARBITRUM_ADDRESS') or '').strip(),
@@ -181,6 +194,27 @@ def _merge_config(base, patch):
                 pass
         if isinstance(us.get('trongrid_api_key'), str):
             out['usdt']['trongrid_api_key'] = us['trongrid_api_key'].strip()
+        if isinstance(us.get('gate_qr_text'), str):
+            out['usdt']['gate_qr_text'] = us['gate_qr_text'].strip()[:2048]
+        if isinstance(us.get('gate_qr_image'), str):
+            img = us['gate_qr_image'].strip()
+            if not img:
+                out['usdt']['gate_qr_image'] = ''
+            elif len(img) <= 500000 and (
+                img.startswith('data:image/png;base64,')
+                or img.startswith('data:image/jpeg;base64,')
+                or img.startswith('data:image/webp;base64,')
+                or img.startswith('https://')
+            ):
+                out['usdt']['gate_qr_image'] = img
+        if isinstance(us.get('gate_api_key'), str):
+            out['usdt']['gate_api_key'] = us['gate_api_key'].strip()
+        if isinstance(us.get('gate_api_secret'), str):
+            gs = us['gate_api_secret'].strip()
+            if gs == '__CLEAR__':
+                out['usdt']['gate_api_secret'] = ''
+            elif gs:
+                out['usdt']['gate_api_secret'] = gs
         addrs = us.get('addresses')
         if isinstance(addrs, dict):
             for net in USDT_NETWORKS:
@@ -233,7 +267,7 @@ def save_config(patch):
 
 
 def active_usdt_networks(cfg=None):
-    """返回已填写公开收款地址的 USDT 网络列表 [(net_key, address, meta), ...]。"""
+    """返回已填写收款地址/UID 的 USDT 网络列表 [(net_key, address, meta), ...]。"""
     cfg = cfg or load_config()
     if not cfg['usdt']['enabled']:
         return []
@@ -241,19 +275,35 @@ def active_usdt_networks(cfg=None):
     addrs = cfg['usdt'].get('addresses') or {}
     for net, meta in USDT_NETWORKS.items():
         addr = (addrs.get(net) or '').strip()
-        if addr:
+        if net == 'gate_internal':
+            if addr or (cfg['usdt'].get('gate_qr_text') or '').strip() or (cfg['usdt'].get('gate_qr_image') or '').strip():
+                out.append((net, addr, meta))
+        elif addr:
             out.append((net, addr, meta))
     return out
 
 
+def _qr_code_for_network(net_key, addr, cfg):
+    if net_key == 'gate_internal':
+        qr_text = (cfg['usdt'].get('gate_qr_text') or '').strip()
+        if qr_text:
+            return qr_text
+    return addr
+
+
 def admin_config_view():
-    """返回给管理端的安全配置视图（不回传明文支付宝应用私钥）。"""
+    """返回给管理端的安全配置视图（不回传明文支付宝应用私钥与 Gate API Secret）。"""
     cfg = load_config()
     pk = cfg['alipay'].get('private_key') or ''
+    gs = cfg['usdt'].get('gate_api_secret') or ''
     safe = copy.deepcopy(cfg)
     safe['alipay']['has_private_key'] = bool(pk)
     safe['alipay']['private_key_hint'] = ('已配置（…' + pk[-6:] + '）') if len(pk) >= 6 else ('已配置' if pk else '')
     safe['alipay']['private_key'] = ''
+    safe['usdt']['has_gate_api_secret'] = bool(gs)
+    safe['usdt']['gate_api_secret_hint'] = ('已配置（…' + gs[-4:] + '）') if len(gs) >= 4 else ('已配置' if gs else '')
+    safe['usdt']['gate_api_secret'] = ''
+    safe['usdt']['gate_auto_watch'] = bool((cfg['usdt'].get('gate_api_key') or '') and gs)
     safe['pay_address'] = config.USER_PUBLIC_ORIGIN.rstrip('/') + '/pay'
     safe['alipay_notify_url'] = config.USER_PUBLIC_ORIGIN.rstrip('/') + '/pay/alipay/notify'
     safe['active_usdt_networks'] = [n for n, _, _ in active_usdt_networks(cfg)]
@@ -531,7 +581,7 @@ def _allocate_usdt_amount_locked(network, base_usdt, exclude_order_no=None):
     for oid, o in _orders.items():
         if oid == exclude_order_no:
             continue
-        if o.get('type') == 'usdt' and o.get('status') == 'pending' and o.get('usdt_network') == network:
+        if o.get('type') in ('usdt', 'gate') and o.get('status') == 'pending' and o.get('usdt_network') == network:
             if o.get('usdt_cents') is not None:
                 busy.add(int(o['usdt_cents']))
     for delta in range(0, 200):
@@ -585,22 +635,29 @@ def create_or_get_order(epay_params, cfg=None):
             'usdt_amount': '',
             'usdt_cents': None,
             'usdt_base': 0.0,
+            'payer_note': '',
+            'claimed_at': 0,
         }
 
-        if pay_type == 'usdt':
+        if pay_type in ('usdt', 'gate'):
             nets = active_usdt_networks(cfg)
             if not nets:
-                return None, '管理员尚未配置任何 USDT 收款地址，请稍后再试'
+                return None, '管理员尚未配置任何 USDT / Gate 收款信息，请稍后再试'
             rate = float(cfg['usdt'].get('usdt_cny_rate') or 7.3)
             base_usdt = round(money / rate, 2) if rate > 0 else money
-            net_key, addr, _ = nets[0]
+            chosen = None
+            if pay_type == 'gate':
+                chosen = next((item for item in nets if item[0] == 'gate_internal'), None)
+            else:
+                chosen = next((item for item in nets if item[0] != 'gate_internal'), None)
+            net_key, addr, _ = chosen or nets[0]
             cents, amt_str = _allocate_usdt_amount_locked(net_key, base_usdt, exclude_order_no=out_trade_no)
             order['usdt_network'] = net_key
             order['usdt_address'] = addr
             order['usdt_base'] = base_usdt
             order['usdt_cents'] = cents
             order['usdt_amount'] = amt_str
-            order['qr_code'] = addr
+            order['qr_code'] = _qr_code_for_network(net_key, addr, cfg)
             _orders[out_trade_no] = order
             _persist_orders_locked()
             start_watcher()
@@ -631,7 +688,7 @@ def create_or_get_order(epay_params, cfg=None):
 
 
 def switch_usdt_network(out_trade_no, new_network, cfg=None):
-    """允许客户在 USDT 收银台切换已启用的链（TRC20 / BSC / Polygon / Arbitrum）。"""
+    """允许客户在 USDT / Gate 收银台自由切换已启用的网络。"""
     cfg = cfg or load_config()
     net = (new_network or '').strip().lower()
     nets = {k: addr for k, addr, _ in active_usdt_networks(cfg)}
@@ -641,7 +698,7 @@ def switch_usdt_network(out_trade_no, new_network, cfg=None):
         _ensure_orders_loaded()
         _expire_stale_locked()
         o = _orders.get(out_trade_no)
-        if not o or o.get('type') != 'usdt':
+        if not o or o.get('type') not in ('usdt', 'gate'):
             return None, '订单不存在'
         if o.get('status') != 'pending':
             return copy.deepcopy(o), None
@@ -652,8 +709,24 @@ def switch_usdt_network(out_trade_no, new_network, cfg=None):
         o['usdt_address'] = nets[net]
         o['usdt_cents'] = cents
         o['usdt_amount'] = amt_str
-        o['qr_code'] = nets[net]
+        o['qr_code'] = _qr_code_for_network(net, nets[net], cfg)
         _persist_orders_locked()
+        return copy.deepcopy(o), None
+
+
+def claim_order_paid(out_trade_no, note=''):
+    """客户在 Gate 站内转账后点击「我已完成转账」登记凭证，便于后台一眼核销。"""
+    clean_note = str(note or '').strip()[:80]
+    with _ord_lock:
+        _ensure_orders_loaded()
+        _expire_stale_locked()
+        o = _orders.get(out_trade_no)
+        if not o:
+            return None, '订单不存在'
+        if o.get('status') == 'pending':
+            o['payer_note'] = clean_note or '客户已标记完成转账'
+            o['claimed_at'] = int(time.time())
+            _persist_orders_locked()
         return copy.deepcopy(o), None
 
 
@@ -836,40 +909,152 @@ def _fetch_evm_transfers(net_key, address):
     return out
 
 
+def _gate_v4_get(path, query_dict, api_key, api_secret):
+    """Gate API v4 只读 GET 请求（标准 HMAC-SHA512 鉴权，仅用于查收款记录）。"""
+    qs = urllib.parse.urlencode(sorted((str(k), str(v)) for k, v in (query_dict or {}).items()))
+    ts = str(int(time.time()))
+    body_hash = hashlib.sha512(b'').hexdigest()
+    sign_str = f'GET\n{path}\n{qs}\n{body_hash}\n{ts}'
+    sig = hmac.new(api_secret.encode('utf-8'), sign_str.encode('utf-8'), hashlib.sha512).hexdigest()
+    url = 'https://api.gateio.ws' + path + (('?' + qs) if qs else '')
+    req = urllib.request.Request(url, headers={
+        'KEY': api_key,
+        'Timestamp': ts,
+        'SIGN': sig,
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'gw-usdt-watcher/1.0',
+    })
+    with urllib.request.urlopen(req, timeout=12) as r:
+        return json.loads(r.read().decode('utf-8', 'replace'))
+
+
+def _fetch_gate_transfers(api_key, api_secret, my_uid=''):
+    """通过 Gate 只读 API 查询最近 1 小时内 USDT 到账（含 Gate Pay / UID 站内免费转账 / 同站划转）。"""
+    if not api_key or not api_secret:
+        return []
+    now = int(time.time())
+    q = {'from': now - 3600, 'to': now + 60}
+    out = []
+    seen = set()
+
+    # 1. /api/v4/wallet/deposits（包含链上入账 + Gate 站内/GatePay 0 手续费入账）
+    try:
+        dep_q = dict(q)
+        dep_q['currency'] = 'USDT'
+        deps = _gate_v4_get('/api/v4/wallet/deposits', dep_q, api_key, api_secret)
+        if isinstance(deps, list):
+            for rec in deps:
+                if not isinstance(rec, dict):
+                    continue
+                if str(rec.get('currency') or '').upper() != 'USDT':
+                    continue
+                if str(rec.get('status') or '').upper() not in ('DONE', 'SUCCESS', 'FINISH'):
+                    continue
+                try:
+                    amt = float(rec.get('amount') or 0)
+                    ts = int(float(rec.get('timestamp') or 0))
+                except (TypeError, ValueError):
+                    continue
+                rid = str(rec.get('id') or rec.get('txid') or '').strip()
+                if not rid or amt <= 0:
+                    continue
+                txid = 'gate-dep:' + rid
+                if txid not in seen:
+                    seen.add(txid)
+                    out.append((txid, amt, ts))
+    except Exception as e:
+        log.warning('gate wallet/deposits poll error: %s', e)
+
+    # 2. /api/v4/wallet/push（UID 站内划转记录，尽最大努力兼容）
+    try:
+        pushes = _gate_v4_get('/api/v4/wallet/push', q, api_key, api_secret)
+        if isinstance(pushes, list):
+            for rec in pushes:
+                if not isinstance(rec, dict):
+                    continue
+                if str(rec.get('currency') or '').upper() != 'USDT':
+                    continue
+                st = str(rec.get('status') or '').upper()
+                if st and st not in ('DONE', 'SUCCESS', 'FINISH', 'COMPLETED'):
+                    continue
+                recv_uid = str(rec.get('receive_uid') or '').strip()
+                if my_uid and recv_uid and recv_uid != str(my_uid).strip():
+                    continue
+                try:
+                    amt = float(rec.get('amount') or 0)
+                    ts = int(float(rec.get('create_time') or rec.get('timestamp') or 0))
+                except (TypeError, ValueError):
+                    continue
+                rid = str(rec.get('id') or '').strip()
+                if not rid or amt <= 0:
+                    continue
+                txid = 'gate-push:' + rid
+                if txid not in seen:
+                    seen.add(txid)
+                    out.append((txid, amt, ts))
+    except Exception as e:
+        log.debug('gate wallet/push poll skipped: %s', e)
+
+    return out
+
+
 def poll_pending_usdt_once():
-    """扫描所有待支付 USDT 订单并核对链上到账。返回本次新确认的订单数。"""
+    """扫描所有待支付 USDT / Gate 订单并核对链上与 Gate 站内到账。返回本次新确认的订单数。"""
     cfg = load_config()
     with _ord_lock:
         _ensure_orders_loaded()
         _expire_stale_locked()
         pending = [
             copy.deepcopy(o) for o in _orders.values()
-            if o.get('type') == 'usdt' and o.get('status') == 'pending'
+            if o.get('type') in ('usdt', 'gate') and o.get('status') == 'pending'
         ]
         used_snapshot = set(_used_tx_hashes)
     if not pending:
         return 0
 
+    gate_key = (cfg['usdt'].get('gate_api_key') or '').strip()
+    gate_sec = (cfg['usdt'].get('gate_api_secret') or '').strip()
+    gate_uid = ((cfg['usdt'].get('addresses') or {}).get('gate_internal') or '').strip()
+    gate_txs_cache = None
+
+    def get_gate_txs():
+        nonlocal gate_txs_cache
+        if gate_txs_cache is None:
+            gate_txs_cache = _fetch_gate_transfers(gate_key, gate_sec, gate_uid) if (gate_key and gate_sec) else []
+        return gate_txs_cache
+
     # 按 (network, address) 分组，减少重复查链
     groups = {}
     for o in pending:
-        key = (o.get('usdt_network'), o.get('usdt_address'))
-        if key[0] and key[1]:
-            groups.setdefault(key, []).append(o)
+        net_k = o.get('usdt_network') or ''
+        addr_k = o.get('usdt_address') or ''
+        if net_k and (addr_k or net_k == 'gate_internal'):
+            groups.setdefault((net_k, addr_k), []).append(o)
 
     confirmed = 0
     for (net_key, addr), ord_list in groups.items():
         meta = USDT_NETWORKS.get(net_key)
         if not meta:
             continue
+        txs = []
         try:
-            if meta['kind'] == 'tron':
+            if meta['kind'] == 'gate':
+                txs = list(get_gate_txs())
+            elif meta['kind'] == 'tron':
                 txs = _fetch_trc20_transfers(addr, cfg['usdt'].get('trongrid_api_key') or '')
+                if gate_key and gate_sec:
+                    txs.extend(get_gate_txs())
             else:
                 txs = _fetch_evm_transfers(net_key, addr)
+                if gate_key and gate_sec:
+                    txs.extend(get_gate_txs())
         except Exception as e:
             log.warning('usdt watch %s error: %s', net_key, e)
-            continue
+            if gate_key and gate_sec:
+                txs = list(get_gate_txs())
+            else:
+                continue
 
         for o in ord_list:
             target_amt = float(o.get('usdt_amount') or 0)
@@ -897,7 +1082,7 @@ def poll_order_on_demand(out_trade_no):
     if now - _last_poll_ts.get(out_trade_no, 0) < 5:
         return o
     _last_poll_ts[out_trade_no] = now
-    if o.get('type') == 'usdt':
+    if o.get('type') in ('usdt', 'gate'):
         try:
             poll_pending_usdt_once()
         except Exception:
@@ -924,7 +1109,7 @@ def _watcher_loop():
                 _ensure_orders_loaded()
                 _expire_stale_locked()
                 has_pending = any(
-                    o.get('type') == 'usdt' and o.get('status') == 'pending'
+                    o.get('type') in ('usdt', 'gate') and o.get('status') == 'pending'
                     for o in _orders.values()
                 )
             if has_pending:
