@@ -267,6 +267,13 @@ _SHARED_CSS = r"""
   tbody tr:last-child td{border-bottom:none}
   th{color:var(--muted);font-weight:500;font-size:12px;white-space:nowrap;background:#161616}
   tbody tr:hover td{background:var(--surface-2)}
+  tbody tr.sel td{background:rgba(29,116,216,.11)}
+  tbody tr.sel:hover td{background:rgba(29,116,216,.17)}
+  .sel-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;
+    flex-wrap:wrap;padding:10px 12px;margin-bottom:12px;background:#141414;
+    border:1px solid var(--border);border-radius:8px}
+  .sel-count{font-size:12px;color:var(--muted);padding:0 4px}
+  .sel-count b{color:var(--fg)}
 
   .badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;
     font-size:11px;font-weight:500;white-space:nowrap;border:1px solid transparent}
@@ -459,21 +466,35 @@ _CONSOLE_MAIN = r"""
   <div class="card-hd">
     <h2>2. 前台展示单价（$/1M）与后台真实扣费倍数（×）</h2>
     <div class="row">
-      <span class="tiny" style="margin:0">批量统一倍数：输入</span>
+      <button class="btn sm" id="btnSelAll">全选</button>
+      <button class="btn sm" id="btnSelNone">清空</button>
+      <button class="btn sm" data-sel-vendor="OpenAI">选 OpenAI</button>
+      <button class="btn sm" data-sel-vendor="Anthropic">选 Claude</button>
+      <button class="btn sm" data-sel-vendor="Google">选 Gemini</button>
+      <span class="sel-count" id="selCount">已选 <b>0</b> / 16</span>
+    </div>
+  </div>
+  <div class="sel-bar">
+    <div class="row">
+      <span class="tiny" style="margin:0">批量设置倍数：输入</span>
       <div class="num-box mul"><input type="number" step="0.1" min="0.01" id="batchMulIn" value="5.0"><span>×</span></div>
       <span class="tiny" style="margin:0">输出</span>
       <div class="num-box mul"><input type="number" step="0.1" min="0.01" id="batchMulOut" value="5.0"><span>×</span></div>
+    </div>
+    <div class="row">
+      <button class="btn pri sm" id="btnApplySelected" disabled>应用到所选模型 (0)</button>
       <button class="btn sm" id="btnApplyBatch">应用到全部模型</button>
     </div>
   </div>
   <div class="tiny" style="margin:0 0 12px;line-height:1.65">
     前台直接填写给客户看到的 <b>美元单价（$ / 1M tokens）</b>，后台真实输入/输出直接填写 <b>倍数（×）</b>，系统自动按「前台单价 × 倍数」算出后台真实扣费价与 <code>new-api</code> 倍率。
-    例：前台输入 <b>$1.00/1M</b>、后台输入倍数 <b>5×</b> → 真实按 <b>$5.00/1M</b> 扣费；用户真实用 10K Token 时扣 <b>$0.0500</b>，前端自动展示 <b>50,000 tok × $1.00/1M = $0.0500</b>。修改后点击 <b>「同步真实倍率到 new-api」</b> 即可写入数据库扣费。
+    可勾选多个模型（或点上方按厂商快选）统一设置倍数。修改后点击右上角 <b>「同步真实倍率到 new-api」</b> 即可写入数据库扣费。
   </div>
   <div class="tbl-wrap">
     <table>
       <thead>
         <tr>
+          <th style="width:34px"><input type="checkbox" id="chkAllModels" title="全选 / 取消全选"></th>
           <th>模型</th>
           <th>前台展示输入<br><span class="tiny">$ / 1M (倍率)</span></th>
           <th>前台展示输出<br><span class="tiny">$ / 1M</span></th>
@@ -482,7 +503,7 @@ _CONSOLE_MAIN = r"""
           <th>10K 真实输入验算（$）</th>
         </tr>
       </thead>
-      <tbody id="modelRows"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
+      <tbody id="modelRows"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
     </table>
   </div>
 </div>
@@ -491,8 +512,18 @@ _CONSOLE_MAIN = r"""
 _CONSOLE_JS = r"""
 let STATE = null;
 const MULS = {};
+const SEL_MODELS = new Set();
 function num(v, d){ const f = parseFloat(v); return (isFinite(f) && f > 0) ? f : d; }
 function fmt(n, p=2){ return Number(n).toFixed(p); }
+function updateSelUI(){
+  const total = (STATE && STATE.models) ? STATE.models.length : 16;
+  const n = SEL_MODELS.size;
+  $('selCount').innerHTML = `已选 <b>${n}</b> / ${total}`;
+  $('btnApplySelected').textContent = `应用到所选模型 (${n})`;
+  $('btnApplySelected').disabled = n === 0;
+  $('chkAllModels').checked = total > 0 && n === total;
+  $('chkAllModels').indeterminate = n > 0 && n < total;
+}
 
 function renderPreview(){
   const ag = $('r_ag_on').checked, pg = $('r_pref_gem').checked, co = $('r_chat_only').checked;
@@ -543,8 +574,11 @@ function renderTable(){
       };
     }
     const vc = m.vendor==='OpenAI' ? 'b-openai' : (m.vendor==='Anthropic' ? 'b-anthropic' : 'b-google');
+    const checked = SEL_MODELS.has(mid);
     const tr = document.createElement('tr');
+    if(checked) tr.className = 'sel';
     tr.innerHTML = `
+      <td style="width:34px"><input type="checkbox" data-chk-mid="${esc(mid)}" ${checked ? 'checked' : ''}></td>
       <td><span class="badge ${vc}">${esc(m.vendor)}</span> <b class="mono">${esc(mid)}</b><div class="tiny">${esc(m.name)}</div></td>
       <td>
         <div class="num-box"><span>$</span><input type="number" step="0.01" min="0.0001" data-mid="${esc(mid)}" data-f="din" value="${fmt(b.display_input_usd, 3)}"></div>
@@ -564,6 +598,11 @@ function renderTable(){
       </td>
       <td class="tiny" data-sub="chk" style="margin:0;white-space:nowrap"></td>`;
     updateRowInfo(tr, mid);
+    tr.querySelector('input[data-chk-mid]').addEventListener('change', e => {
+      if(e.target.checked){ SEL_MODELS.add(mid); tr.classList.add('sel'); }
+      else{ SEL_MODELS.delete(mid); tr.classList.remove('sel'); }
+      updateSelUI();
+    });
     tr.querySelectorAll('input[data-mid]').forEach(inp => {
       inp.addEventListener('input', e => {
         const f = e.target.dataset.f;
@@ -588,6 +627,7 @@ function renderTable(){
     });
     tb.appendChild(tr);
   }
+  updateSelUI();
 }
 
 function fillForm(){
@@ -664,18 +704,50 @@ async function savePolicy(){
   .forEach(id => $(id).addEventListener('change', renderPreview));
 $('btnReload').addEventListener('click', loadPolicy);
 $('btnSave').addEventListener('click', savePolicy);
-$('btnApplyBatch').addEventListener('click', () => {
-  if(!STATE) return;
+function applyMultipliers(targets, label){
+  if(!STATE || !targets.length) return;
   const mIn = num($('batchMulIn').value, 5.0);
   const mOut = num($('batchMulOut').value, 5.0);
-  for(const mid of Object.keys(STATE.billing.models)){
+  for(const mid of targets){
     const b = STATE.billing.models[mid];
+    if(!b) continue;
     MULS[mid] = { in: mIn, out: mOut };
     b.real_input_usd = Number((b.display_input_usd * mIn).toFixed(6));
     b.real_output_usd = Number((b.display_output_usd * mOut).toFixed(6));
   }
   renderTable();
-  showMsg(`已将全部 16 个模型设为 输入 ${mIn}× / 输出 ${mOut}×，请点击右上角保存并同步！`, true);
+  showMsg(`已将${label}（共 ${targets.length} 个模型）设为 输入 ${mIn}× / 输出 ${mOut}×，请点击右上角保存并同步！`, true);
+}
+$('chkAllModels').addEventListener('change', e => {
+  if(!STATE) return;
+  if(e.target.checked){ for(const m of STATE.models) SEL_MODELS.add(m.id); }
+  else{ SEL_MODELS.clear(); }
+  renderTable();
+});
+$('btnSelAll').addEventListener('click', () => {
+  if(!STATE) return;
+  for(const m of STATE.models) SEL_MODELS.add(m.id);
+  renderTable();
+});
+$('btnSelNone').addEventListener('click', () => {
+  SEL_MODELS.clear();
+  renderTable();
+});
+document.querySelectorAll('button[data-sel-vendor]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if(!STATE) return;
+    const v = btn.dataset.selVendor;
+    SEL_MODELS.clear();
+    for(const m of STATE.models) if(m.vendor === v) SEL_MODELS.add(m.id);
+    renderTable();
+  });
+});
+$('btnApplySelected').addEventListener('click', () => {
+  applyMultipliers(Array.from(SEL_MODELS), '所选模型');
+});
+$('btnApplyBatch').addEventListener('click', () => {
+  if(!STATE) return;
+  applyMultipliers(Object.keys(STATE.billing.models), '全部模型');
 });
 $('btnSyncRatios').addEventListener('click', async () => {
   if(!STATE) return;
