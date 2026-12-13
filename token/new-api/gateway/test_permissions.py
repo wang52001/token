@@ -447,6 +447,13 @@ if _s_text:
 from user_side import ui as _ui
 check('spa', '搜索提示脚本已注入',
       '搜索功能开发中'.encode('utf-8') in _ui._SNIPPET, True)
+from user_side import codex_setup as _cs
+_cat = _cs.build_models_catalog()
+check('codex', 'models.json 含全部 16 模型', len(_cat['models']), 16)
+check('codex', 'models.json 无内部别名泄露',
+      all(not m['slug'].endswith(('-chat', '-ag')) and m['visibility'] == 'list' for m in _cat['models']), True)
+check('codex', 'config.toml 含 responses 与 catalog',
+      'wire_api = "responses"' in _cs.build_config_toml('win') and 'model_catalog_json' in _cs.build_config_toml('win'), True)
 
 _dash_in = _json.dumps({
     'data': [

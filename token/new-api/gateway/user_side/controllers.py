@@ -10,7 +10,7 @@
 
 from http.server import BaseHTTPRequestHandler
 
-from . import permissions, services
+from . import codex_setup, permissions, services
 
 
 class UserSideHandler(BaseHTTPRequestHandler):
@@ -19,6 +19,10 @@ class UserSideHandler(BaseHTTPRequestHandler):
     sys_version = ''
 
     def _dispatch(self):
+        bare = self.path.split('?', 1)[0]
+        if bare == codex_setup.CODEX_PREFIX or bare.startswith(codex_setup.CODEX_PREFIX + '/'):
+            codex_setup.handle(self, self.command, self.path)
+            return
         length = int(self.headers.get('Content-Length') or 0)
         body = self.rfile.read(length) if length else None
         kind, _ = permissions.resolve(self.command, self.path)
