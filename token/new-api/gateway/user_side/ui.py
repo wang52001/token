@@ -197,6 +197,7 @@ _SNIPPET = (
     'if(isPayUrl(u)){var ifr=openPayModal();ifr.src=addEmbed(String(u));return ifr.contentWindow||null;}'
     'return origOpen.apply(this,arguments);};'
     '})();</script>'
+    '<script defer src="/pay/wallet-widget.js"></script>'
 ).encode('utf-8')
 
 

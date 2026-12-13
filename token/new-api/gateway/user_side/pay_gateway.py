@@ -14,6 +14,7 @@ import json
 import urllib.parse
 
 import payment_store
+from . import wallet_widget
 
 PAY_PREFIX = '/pay'
 
@@ -442,6 +443,103 @@ def handle(handler, method, path, body):
     """分发用户端 /pay/* 请求。"""
     parsed = urllib.parse.urlparse(path)
     bare = parsed.path.rstrip('/')
+
+    # -1. 钱包页内嵌分步直充组件脚本（GET /pay/wallet-widget.js）
+    if bare == '/pay/wallet-widget.js' and method in ('GET', 'HEAD'):
+        js_bytes = wallet_widget.WALLET_WIDGET_JS.encode('utf-8')
+        _send(handler, 200, 'application/javascript; charset=utf-8', b'' if method == 'HEAD' else js_bytes)
+        return
+
+    # 0. 钱包页内嵌直充面板公开元数据（只读，不含任何密钥）
+    if bare == '/pay/api/info' and method == 'GET':
+        cfg = payment_store.load_config()
+        nets = payment_store.active_usdt_networks(cfg)
+        gate_auto = bool(
+            (cfg['usdt'].get('gate_api_key') or '').strip()
+            and (cfg['usdt'].get('gate_api_secret') or '').strip()
+        )
+        _send_json(handler, 200, {
+            'success': True,
+            'data': {
+                'usdt_enabled': bool(cfg['usdt']['enabled'] and len(nets) > 0),
+                'usdt_cny_rate': float(cfg['usdt'].get('usdt_cny_rate') or 7.3),
+                'order_expire_minutes': int(cfg.get('order_expire_minutes') or 20),
+                'gate_enabled': any(k == 'gate_internal' for k, _, _ in nets),
+                'gate_uid': ((cfg['usdt'].get('addresses') or {}).get('gate_internal') or '').strip(),
+                'gate_auto_watch': gate_auto,
+                'has_gate_qr': bool(
+                    (cfg['usdt'].get('gate_qr_image') or '').strip()
+                    or (cfg['usdt'].get('gate_qr_text') or '').strip()
+                ),
+                'alipay_enabled': bool(cfg['alipay'].get('enabled')),
+                'onchain_networks': [
+                    {
+                        'key': k,
+                        'label': meta['label'],
+                        'short': meta['short'],
+                        'address': addr,
+                        'recommended': (k == 'trc20'),
+                    }
+                    for k, addr, meta in nets if k != 'gate_internal'
+                ],
+            },
+        })
+        return
+
+    # 0b. 钱包页内嵌直充 JSON 下单接口（验签 new-api /api/user/pay 返回的 EPay 参数，直接返回二维码 JSON）
+    if bare == '/pay/api/create' and method == 'POST':
+        try:
+            req_obj = json.loads(body or b'{}')
+        except Exception as e:
+            _send_json(handler, 400, {'success': False, 'message': f'JSON 格式错误: {e}'})
+            return
+        epay_params = req_obj.get('epay') if isinstance(req_obj.get('epay'), dict) else req_obj
+        req_network = str(req_obj.get('network') or '').strip().lower()
+        clean_params = {
+            str(k): str(v) for k, v in (epay_params or {}).items()
+            if k not in ('network', 'epay', 'embed') and v is not None
+        }
+        cfg = payment_store.load_config()
+        if not payment_store.epay_verify(clean_params, cfg['epay_key']):
+            _send_json(handler, 400, {'success': False, 'message': '支付签名校验失败，请刷新页面重试'})
+            return
+        order, err = payment_store.create_or_get_order(clean_params, cfg=cfg)
+        if err or not order:
+            _send_json(handler, 400, {'success': False, 'message': err or '无法创建支付订单'})
+            return
+        if (
+            req_network
+            and order.get('type') in ('usdt', 'gate')
+            and order.get('status') == 'pending'
+            and order.get('usdt_network') != req_network
+        ):
+            sw_ord, sw_err = payment_store.switch_usdt_network(order['out_trade_no'], req_network, cfg=cfg)
+            if sw_ord and not sw_err:
+                order = sw_ord
+        gate_auto = bool(
+            (cfg['usdt'].get('gate_api_key') or '').strip()
+            and (cfg['usdt'].get('gate_api_secret') or '').strip()
+        )
+        _send_json(handler, 200, {
+            'success': True,
+            'data': {
+                'out_trade_no': order['out_trade_no'],
+                'type': order['type'],
+                'money': order['money'],
+                'status': order['status'],
+                'expires_at': order['expires_at'],
+                'usdt_network': order.get('usdt_network') or '',
+                'usdt_address': order.get('usdt_address') or '',
+                'usdt_amount': order.get('usdt_amount') or '',
+                'qr_code': order.get('qr_code') or '',
+                'qr_svg': payment_store.render_qr_svg(order.get('qr_code') or ''),
+                'gate_qr_image': (cfg['usdt'].get('gate_qr_image') or '').strip() if order.get('usdt_network') == 'gate_internal' else '',
+                'gate_has_qr_text': bool((cfg['usdt'].get('gate_qr_text') or '').strip()),
+                'gate_auto_watch': gate_auto,
+                'payer_note': order.get('payer_note') or '',
+            },
+        })
+        return
 
     # 1. 标准 EPay 收银台下单入口（支持 GET/POST submit.php 或 mapi.php）
     if bare in ('/pay/submit.php', '/pay/mapi.php', '/pay/submit'):
