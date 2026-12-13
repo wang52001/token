@@ -367,7 +367,8 @@ def _alipay_call(method_name, biz_content, cfg=None, notify_url=None):
     ap = cfg['alipay']
     if not ap.get('app_id') or not ap.get('private_key'):
         return None, '支付宝参数未配置完整（缺少 APPID 或应用私钥）'
-    ts = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    tz_cn = datetime.timezone(datetime.timedelta(hours=8))
+    ts = datetime.datetime.now(tz_cn).strftime('%Y-%m-%d %H:%M:%S')
     params = {
         'app_id': ap['app_id'],
         'method': method_name,
