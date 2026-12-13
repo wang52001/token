@@ -657,6 +657,9 @@ def handle(handler, method, path, body):
                     'status': order['status'],
                     'paid_at': order.get('paid_at') or 0,
                     'tx_hash': order.get('tx_hash') or '',
+                    'usdt_amount': order.get('usdt_amount') or '',
+                    'usdt_network': order.get('usdt_network') or '',
+                    'payer_note': order.get('payer_note') or '',
                     'return_url': order.get('return_url') or '/wallet',
                 },
             })

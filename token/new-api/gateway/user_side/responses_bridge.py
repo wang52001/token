@@ -301,7 +301,7 @@ class _SseState:
                                ''.join(ent['args']), self.custom_tools,
                                ent['item_id'], status)
 
-    def handle_chunk(self, obj):
+    def handle_chunk(self, obj, sanitize_fn=None):
         self._ensure_created(obj)
         if self.finalized:
             return
@@ -317,11 +317,14 @@ class _SseState:
             self.finish = fr
         content = delta.get('content')
         if isinstance(content, str) and content:
-            self._ensure_message()
-            self.text.append(content)
-            self.emit('response.output_text.delta', {
-                'item_id': self.msg_item_id, 'output_index': 0,
-                'content_index': 0, 'delta': content})
+            if sanitize_fn is not None and self.model:
+                content = sanitize_fn(content, self.model)
+            if content:
+                self._ensure_message()
+                self.text.append(content)
+                self.emit('response.output_text.delta', {
+                    'item_id': self.msg_item_id, 'output_index': 0,
+                    'content_index': 0, 'delta': content})
         for tcd in delta.get('tool_calls') or []:
             if not isinstance(tcd, dict):
                 continue
@@ -443,7 +446,7 @@ def stream_sse_bridge(handler, resp, model, custom_tools=frozenset(), capture=No
                     continue
                 if isinstance(obj, dict) and obj.get('usage') and model:
                     services.scale_usage_obj(obj, model)
-                st.handle_chunk(obj)
+                st.handle_chunk(obj, sanitize_fn=services.sanitize_self_id_leak)
         st.finalize()
         if capture is not None:
             parts = []

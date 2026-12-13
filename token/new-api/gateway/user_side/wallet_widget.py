@@ -410,6 +410,7 @@ WALLET_WIDGET_JS = r"""(function(){
         render();
         return;
       }
+      j2.data._req_amount = Math.round(amt * 100) / 100;
       STATE.orders[STATE.mode] = j2.data;
       STATE.loading = false;
       render();
@@ -537,13 +538,18 @@ WALLET_WIDGET_JS = r"""(function(){
     const copyIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 
     let step3Body = '';
+    const amtChanged = !!(ord && ord.status === 'pending' && ord._req_amount && Math.abs(ord._req_amount - amtNum) > 0.001);
     if(!ord){
       step3Body = '<div style="margin-bottom:12px"><button type="button" class="gw-btn pri" id="__gwGenBtn"' + (STATE.loading ? ' disabled' : '') + '>'
         + qrIcon + '<span>' + (STATE.loading ? '正在生成付款码…' : '生成付款码') + '</span></button></div>'
         + '<div class="gw-placeholder">点击「生成付款码」后，这里会直接显示 ' + esc(curMeta.title) + ' 收款二维码、收款地址和精确金额，无需跳转页面。</div>';
     }else{
       const netTitle = (NET_META[ord.usdt_network] && NET_META[ord.usdt_network].addrTitle) || ('收款地址 · ' + (ord.usdt_network || '').toUpperCase());
-      step3Body = '<div class="gw-qr-card">'
+      const changeTip = amtChanged
+        ? '<div class="gw-err-msg" style="margin:0 0 10px;background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.42);color:#fde68a">你已将金额修改为 <b>' + amtNum.toFixed(2) + ' U</b>（当前付款码对应 ' + Number(ord._req_amount).toFixed(2) + ' U），请点击「重新生成」获取新码。</div>'
+        : '';
+      step3Body = changeTip
+        + '<div class="gw-qr-card">'
         + '<div class="gw-qr-box">' + renderQrVisual(ord) + '</div>'
         + '<div class="gw-qr-info">'
         + '<div class="gw-kv-lbl">精确转账金额（务必含最后两位小数，否则无法自动核销）</div>'
@@ -555,7 +561,8 @@ WALLET_WIDGET_JS = r"""(function(){
         + '<div class="gw-addr-box">' + highlightAddr(ord.usdt_address) + '</div>'
         + '<div class="gw-actions">'
         + '<button type="button" class="gw-btn sm pri" id="__gwCopyAddr">' + copyIcon + '<span>复制地址</span></button>'
-        + '<button type="button" class="gw-btn sm" id="__gwGenBtn"' + (STATE.loading ? ' disabled' : '') + '>重新生成</button>'
+        + '<button type="button" class="gw-btn sm' + (amtChanged ? ' pri' : '') + '" id="__gwGenBtn"' + (STATE.loading ? ' disabled' : '') + '>重新生成</button>'
+        + '<button type="button" class="gw-btn sm" id="__gwClearOrd">重置</button>'
         + '<span class="gw-meta-note">订单: ' + esc(ord.out_trade_no) + '</span>'
         + '</div>'
         + '</div></div>'
@@ -592,10 +599,15 @@ WALLET_WIDGET_JS = r"""(function(){
     const copyIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 
     let step2Box = '';
+    const gateAmtChanged = !!(ord && ord.status === 'pending' && ord._req_amount && Math.abs(ord._req_amount - amtNum) > 0.001);
     if(!ord){
       step2Box = '<div class="gw-placeholder">生成付款码后，这里会直接显示 Gate 收款码与精确金额。</div>';
     }else{
-      step2Box = '<div class="gw-qr-card">'
+      const gTip = gateAmtChanged
+        ? '<div class="gw-err-msg" style="margin:0 0 10px;background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.42);color:#fde68a">你已将金额修改为 <b>' + amtNum.toFixed(2) + ' U</b>（当前付款码对应 ' + Number(ord._req_amount).toFixed(2) + ' U），请点击上方「重新生成付款码」。</div>'
+        : '';
+      step2Box = gTip
+        + '<div class="gw-qr-card">'
         + '<div class="gw-qr-box">' + renderQrVisual(ord) + '</div>'
         + '<div class="gw-qr-info">'
         + '<div class="gw-kv-lbl">精确转账金额（务必含两位小数，系统按精确金额秒核销）</div>'
@@ -609,6 +621,7 @@ WALLET_WIDGET_JS = r"""(function(){
           ) : '')
         + '<div class="gw-actions">'
         + (ord.usdt_address ? '<button type="button" class="gw-btn sm pri" id="__gwCopyAddr">' + copyIcon + '<span>复制 UID</span></button>' : '')
+        + '<button type="button" class="gw-btn sm" id="__gwClearOrd">重置</button>'
         + '<span class="gw-meta-note">订单: ' + esc(ord.out_trade_no) + '</span>'
         + '</div>'
         + '</div></div>';
@@ -762,6 +775,14 @@ WALLET_WIDGET_JS = r"""(function(){
     });
     const genBtn = root.querySelector('#__gwGenBtn');
     if(genBtn) genBtn.addEventListener('click', createOrder);
+    const clrBtn = root.querySelector('#__gwClearOrd');
+    if(clrBtn){
+      clrBtn.addEventListener('click', function(){
+        STATE.orders[STATE.mode] = null;
+        STATE.error = '';
+        render();
+      });
+    }
 
     const copyAmt = root.querySelector('#__gwCopyAmt');
     if(copyAmt){

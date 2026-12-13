@@ -442,9 +442,11 @@ _CONSOLE_MAIN = r"""
     <button class="btn" id="btnReload">刷新</button>
     <button class="btn pri" id="btnSave">保存并立即生效</button>
     <button class="btn warn" id="btnSyncRatios">同步真实倍率到 new-api</button>
+    <button class="btn" id="btnCopyPolicyEnv">复制 Render 策略变量</button>
   </div>
 </div>
 <div id="msg" class="msg"></div>
+<div id="dbSyncBanner" class="tiny" style="margin:-6px 0 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"></div>
 
 <div class="card">
   <div class="card-hd"><h2>1. 三渠道路由与额度兜底策略</h2></div>
@@ -672,6 +674,30 @@ function collectPayload(){
   return {routing: r, billing: STATE.billing};
 }
 
+async function checkDbSync(){
+  const el = $('dbSyncBanner');
+  if(!el || !STATE) return;
+  try{
+    const r = await authFetch('/api/option/').then(x => x.json());
+    const items = (r && r.data) || [];
+    const map = {};
+    for(const it of items) map[it.key] = it.value;
+    const mrDb = JSON.parse(map.ModelRatio || '{}');
+    const crDb = JSON.parse(map.CompletionRatio || '{}');
+    let drift = 0;
+    for(const m of STATE.models){
+      const b = STATE.billing.models[m.id];
+      const dbIn = Number(mrDb[m.id] || 0) * 2;
+      const dbOut = dbIn * Number(crDb[m.id] || 1);
+      if(Math.abs(dbIn - b.real_input_usd) > 0.01 || Math.abs(dbOut - b.real_output_usd) > 0.02) drift++;
+    }
+    if(drift === 0){
+      el.innerHTML = '<span class="badge b-cur">DB 倍率 16/16 已完全对齐</span><span>new-api 实际扣费与当前后台真实价一致</span>';
+    }else{
+      el.innerHTML = `<span class="badge b-anthropic">待同步：${drift} 个模型倍率未写入 DB</span><span>点击右上角「同步真实倍率到 new-api」立即对齐</span>`;
+    }
+  }catch(_){}
+}
 async function loadPolicy(){
   try{
     const res = await authFetch('/gw-admin/policy');
@@ -682,6 +708,7 @@ async function loadPolicy(){
     }
     STATE = data;
     fillForm();
+    checkDbSync();
     showMsg('已加载当前策略（纯 U / 1M 与倍数模式展示）', true);
   }catch(e){ showMsg('加载异常：'+e, false); }
 }
@@ -710,7 +737,15 @@ async function savePolicy(){
 ['r_chat_only','r_ag_on','r_pref_gem','r_failover','r_gpt_gem','r_chat_gem','r_claude_backend','r_gem_chat_ag']
   .forEach(id => $(id).addEventListener('change', renderPreview));
 $('btnReload').addEventListener('click', loadPolicy);
-$('btnSave').addEventListener('click', savePolicy);
+$('btnSave').addEventListener('click', async () => { const ok = await savePolicy(); if(ok) checkDbSync(); });
+$('btnCopyPolicyEnv').addEventListener('click', () => {
+  if(!STATE) return;
+  const line = 'RUNTIME_POLICY_JSON=' + JSON.stringify(collectPayload());
+  navigator.clipboard.writeText(line).then(
+    () => showMsg('已复制 RUNTIME_POLICY_JSON，粘贴到 Render Environment 可永久固化自定义路由与展示价！', true),
+    () => showMsg('复制失败，请检查浏览器剪贴板权限', false)
+  );
+});
 function applyMultipliers(targets, label){
   if(!STATE || !targets.length) return;
   const mIn = num($('batchMulIn').value, 5.0);
@@ -788,6 +823,7 @@ $('btnSyncRatios').addEventListener('click', async () => {
       body: JSON.stringify({key:'CompletionRatio', value: JSON.stringify(cr)}),
     }).then(r=>r.json());
     if(r1 && r1.success && r2 && r2.success){
+      checkDbSync();
       showMsg('已将 16 模型 × 3 渠道（48 个模型名）的后台真实倍率同步写入 new-api 数据库！', true);
     }else{
       showMsg('同步 new-api 失败：' + JSON.stringify({r1, r2}), false);
@@ -1062,6 +1098,11 @@ _CONVERSATIONS_MAIN = r"""
     <div class="page-sub">网关实时记录的原始请求与模型回复（仅管理员可见，用户端 404），用于排查工具调用与路由情况</div>
   </div>
   <div class="row">
+    <select id="selPhase">
+      <option value="all" selected>全部阶段</option>
+      <option value="request">仅请求</option>
+      <option value="response">仅回复</option>
+    </select>
     <select id="selLimit">
       <option value="30">最近 30 条</option>
       <option value="60" selected>最近 60 条</option>
@@ -1080,7 +1121,9 @@ _CONVERSATIONS_JS = r"""
 let RECS = [];
 function renderConvo(){
   const q = ($('qConvo').value || '').trim().toLowerCase();
+  const ph = ($('selPhase') && $('selPhase').value) || 'all';
   const items = RECS.filter(r => {
+    if(ph !== 'all' && r.phase !== ph) return false;
     if(!q) return true;
     const blob = `${r.cid} ${r.model} ${r.path} ${r.phase} ${r.request || ''} ${r.response || ''}`.toLowerCase();
     return blob.includes(q);
@@ -1089,12 +1132,20 @@ function renderConvo(){
     $('list').innerHTML = '<div class="card empty">暂无匹配的对话记录</div>';
     return;
   }
-  $('list').innerHTML = items.map(r => {
+  $('list').innerHTML = items.map((r, idx) => {
     const isResp = r.phase === 'response';
     let txt = isResp ? (r.response || '') : (r.request || '');
     try{ if(txt.trim().startsWith('{')) txt = JSON.stringify(JSON.parse(txt), null, 2); }catch(_){}
-    return `<div class="rec ${isResp?'resp':''}"><div class="meta">#${esc(r.cid)} · ${esc(r.ts)} · ${esc(r.phase)} · ${esc(r.method)} ${esc(r.path)} · model=${esc(r.model)}</div><pre>${esc(txt)}</pre></div>`;
+    return `<div class="rec ${isResp?'resp':''}"><div class="meta" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>#${esc(r.cid)} · ${esc(r.ts)} (UTC+8) · ${esc(r.phase)} · ${esc(r.method)} ${esc(r.path)} · model=${esc(r.model)}</span><button class="btn sm" data-copy-idx="${idx}">复制内容</button></div><pre>${esc(txt)}</pre></div>`;
   }).join('');
+  $('list').querySelectorAll('button[data-copy-idx]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const r = items[Number(btn.dataset.copyIdx)];
+      if(!r) return;
+      const txt = r.phase === 'response' ? (r.response || '') : (r.request || '');
+      navigator.clipboard.writeText(txt).then(() => showMsg(`已复制 #${r.cid} (${r.phase}) 内容`, true), () => {});
+    });
+  });
 }
 async function load(){
   $('btnReload').disabled = true;
@@ -1113,6 +1164,7 @@ async function load(){
   }catch(e){ showMsg('加载异常：' + e, false); }
   finally{ $('btnReload').disabled = false; }
 }
+$('selPhase').addEventListener('change', renderConvo);
 $('selLimit').addEventListener('change', load);
 $('qConvo').addEventListener('input', renderConvo);
 $('btnReload').addEventListener('click', load);
@@ -1125,16 +1177,18 @@ _PAYMENT_MAIN = r"""
 <div class="page-hd">
   <div>
     <h1>支付配置与订单</h1>
-    <div class="page-sub">零抽成直收引擎 · 支持 USDT 多链链上监听自动入账（无需私钥）+ 支付宝当面付官方回调，一键同步到 new-api</div>
+    <div class="page-sub">纯 U (USDT) 零抽成直收引擎 · 支持 USDT 多链公开 RPC + Gate 站内 0 手续费只读 API 全自动入账</div>
   </div>
   <div class="row">
     <button class="btn" id="btnReloadPay">刷新</button>
+    <button class="btn" id="btnTestWatch">测试查账连通</button>
     <button class="btn pri" id="btnSavePay">保存配置</button>
     <button class="btn warn" id="btnSyncNewApi">一键同步到 new-api</button>
     <button class="btn" id="btnCopyEnv">复制 Render 环境变量</button>
   </div>
 </div>
 <div id="msg" class="msg"></div>
+<div id="watchTestBox" style="display:none;margin-bottom:14px" class="card"></div>
 
 <div class="card">
   <div class="card-hd">
@@ -1494,6 +1548,36 @@ $('btnClearGateImg').addEventListener('click', () => {
   setGateQrPreview('');
   showMsg('已清除收款码图片（点击「保存支付配置」生效）', true);
 });
+async function testWatchers(){
+  $('btnTestWatch').disabled = true;
+  const box = $('watchTestBox');
+  box.style.display = 'block';
+  box.innerHTML = '<div class="tiny" style="margin:0">正在实时探测 Gate 只读 API 与全部已启用链上 RPC 节点…</div>';
+  try{
+    const res = await authFetch('/gw-admin/payment/test-watch', {method:'POST'});
+    const j = await res.json();
+    if(!res.ok || !j.success){
+      box.innerHTML = `<div class="tiny" style="margin:0;color:#fca5a5">测试失败：${esc((j && j.message) || res.status)}</div>`;
+      return;
+    }
+    const list = j.data || [];
+    if(!list.length){
+      box.innerHTML = '<div class="tiny" style="margin:0">当前未启用任何 USDT / Gate 收款通道。</div>';
+      return;
+    }
+    box.innerHTML = '<div style="font-size:13px;font-weight:600;margin-bottom:8px">实时查账连通检测结果</div>'
+      + list.map(it => {
+        const cls = it.ok ? (it.mode === 'manual' ? 'b-oth' : 'b-cur') : 'b-anthropic';
+        const tag = it.ok ? (it.mode === 'manual' ? '手动模式' : `连通 ${it.ms}ms`) : `失败 ${it.ms}ms`;
+        return `<div style="display:flex;align-items:center;gap:10px;padding:4px 0;font-size:12.5px"><span class="badge ${cls}">${esc(tag)}</span><b>${esc(it.label)}</b><span style="color:var(--muted)">${esc(it.detail)}</span></div>`;
+      }).join('');
+    const allOk = list.every(it => it.ok);
+    showMsg(allOk ? `全部 ${list.length} 个收款通道查账连通测试通过！` : '部分通道查账异常，请查看上方检测明细', allOk);
+  }catch(e){
+    box.innerHTML = `<div class="tiny" style="margin:0;color:#fca5a5">检测异常：${esc(e)}</div>`;
+  }finally{ $('btnTestWatch').disabled = false; }
+}
+$('btnTestWatch').addEventListener('click', testWatchers);
 $('btnReloadPay').addEventListener('click', () => { loadPayCfg(); loadOrders(); });
 $('btnReloadOrders').addEventListener('click', loadOrders);
 $('btnSavePay').addEventListener('click', savePayCfg);
@@ -1545,6 +1629,17 @@ def handle(handler, method, path, body, headers):
             _send_json(handler, 200, {'success': True, 'data': payment_store.admin_config_view()})
             return
         _send_json(handler, 405, {'success': False, 'message': 'Method Not Allowed'})
+        return
+
+    if bare == '/gw-admin/payment/test-watch':
+        ok, st, msg = verify_admin(headers)
+        if not ok:
+            _send_json(handler, st, {'success': False, 'message': msg})
+            return
+        if method != 'POST':
+            _send_json(handler, 405, {'success': False, 'message': 'Method Not Allowed'})
+            return
+        _send_json(handler, 200, {'success': True, 'data': payment_store.test_watchers()})
         return
 
     if bare == '/gw-admin/payment/orders':

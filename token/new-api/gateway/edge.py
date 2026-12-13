@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import config  # noqa: F401  （两端 services 导入时读取同一配置）
 import payment_store
+import policy_store
 from user_side.controllers import UserSideHandler
 from admin_side.controllers import AdminSideHandler
 
@@ -62,17 +63,27 @@ def _fetch_upstream_status():
         return None
 
 
+def _refresh_status_now():
+    body = _fetch_upstream_status()
+    if body:
+        with _status_lock:
+            _status_cache['body'] = body
+            _status_cache['ts'] = time.time()
+        return True
+    return False
+
+
 def _refresh_status_loop():
+    policy_bootstrapped = False
     while True:
         try:
             with _status_lock:
                 age = time.time() - _status_cache['ts']
             if age > 30:
-                body = _fetch_upstream_status()
-                if body:
-                    with _status_lock:
-                        _status_cache['body'] = body
-                        _status_cache['ts'] = time.time()
+                if _refresh_status_now() and not policy_bootstrapped:
+                    policy_bootstrapped = policy_store.bootstrap_real_prices_from_upstream()
+            elif not policy_bootstrapped:
+                policy_bootstrapped = policy_store.bootstrap_real_prices_from_upstream()
         except Exception:
             pass
         time.sleep(STATUS_REFRESH_EVERY)
@@ -128,6 +139,8 @@ class EdgeHandler(BaseHTTPRequestHandler):
             host = (self.headers.get('Host') or '').split(':', 1)[0].lower()
             if host == ADMIN_DOMAIN:
                 AdminSideHandler._dispatch(self)
+                if self.command in ('PUT', 'POST') and bare.startswith('/api/option'):
+                    threading.Thread(target=_refresh_status_now, daemon=True).start()
             else:
                 UserSideHandler._dispatch(self)
         except Exception:

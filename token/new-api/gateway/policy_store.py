@@ -12,6 +12,7 @@ import copy
 import json
 import os
 import threading
+import urllib.request
 
 import config
 
@@ -305,11 +306,69 @@ def load():
                     raw = json.load(f)
             except Exception:
                 raw = None
+        else:
+            env_json = (os.environ.get('RUNTIME_POLICY_JSON') or '').strip()
+            if env_json:
+                try:
+                    raw = json.loads(env_json)
+                except Exception:
+                    raw = None
         merged = _merge_policy(raw)
         _cache['path'] = path
         _cache['mtime'] = mtime
         _cache['data'] = merged
         return merged
+
+
+def bootstrap_real_prices_from_upstream():
+    """容器冷启动且尚无 runtime_policy.json 时，自动从上游 new-api 数据库同步真实扣费倍率。
+
+    解决 Render 临时磁盘重启后网关策略回退默认 5x、与 Neon 数据库 ModelRatio 漂移的隐患。
+    返回 True 表示已完成同步（或无需再试），False 表示上游尚未就绪稍后重试。
+    """
+    path = policy_path()
+    if os.path.exists(path) or (os.environ.get('RUNTIME_POLICY_JSON') or '').strip():
+        return True
+    url = f'http://{config.UPSTREAM_HOST}:{config.UPSTREAM_PORT}/api/ratio_config'
+    try:
+        req = urllib.request.Request(url, headers={'Accept': 'application/json'})
+        with urllib.request.urlopen(req, timeout=4) as r:
+            body = json.loads(r.read().decode('utf-8', 'replace'))
+    except Exception:
+        return False
+    data = body.get('data') if isinstance(body, dict) else None
+    if not isinstance(data, dict):
+        return False
+    mr_map = data.get('model_ratio') if isinstance(data.get('model_ratio'), dict) else {}
+    cr_map = data.get('completion_ratio') if isinstance(data.get('completion_ratio'), dict) else {}
+    if not mr_map:
+        return False
+    pol = copy.deepcopy(load())
+    changed = False
+    for m in BASE_MODELS:
+        mid = m['id']
+        try:
+            mr = float(mr_map.get(mid) or 0)
+        except (TypeError, ValueError):
+            mr = 0.0
+        if mr <= 0:
+            continue
+        real_in = round(mr * 2.0, 6)
+        try:
+            cr = float(cr_map.get(mid) or 0)
+        except (TypeError, ValueError):
+            cr = 0.0
+        cur_b = pol['billing']['models'][mid]
+        if cr <= 0:
+            cr = (cur_b['real_output_usd'] / cur_b['real_input_usd']) if cur_b['real_input_usd'] > 0 else 5.0
+        real_out = round(real_in * cr, 6)
+        if abs(cur_b['real_input_usd'] - real_in) > 1e-5 or abs(cur_b['real_output_usd'] - real_out) > 1e-5:
+            cur_b['real_input_usd'] = real_in
+            cur_b['real_output_usd'] = real_out
+            changed = True
+    if changed:
+        save(pol)
+    return True
 
 
 def invalidate():

@@ -36,20 +36,13 @@ def api_allowed(method, path):
     for p in R.API_PREFIXES:
         if path == p or path.startswith(p if p.endswith('/') else p + '/'):
             return True
-    # /api/user/<sub> 按动作白名单
-    rest = path[len('/api/user'):]
-    if rest.startswith('/'):
-        sub = rest[1:].rstrip('/')
+    # /api/user/<sub> 按动作白名单（必须严格以 /api/user/ 开头，防止同长度前缀切片绕过）
+    if path.startswith('/api/user/'):
+        sub = path[len('/api/user/'):].rstrip('/')
         if sub:  # 空子路径(=用户列表/建用户)不匹配任何动作 → 拒绝
             for m, pat in R.API_USER_ACTIONS:
                 if m == method and _match_action(sub, pat):
                     return True
-    # /api/task/{id}/artifacts（用户查看自己任务产物）
-    if method == 'GET':
-        parts = path.rstrip('/').split('/')
-        if len(parts) == 5 and parts[1] == 'api' and parts[2] == 'task' \
-                and parts[4] == 'artifacts':
-            return True
     return False
 
 

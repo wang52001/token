@@ -28,8 +28,38 @@ _buf = collections.deque(maxlen=MAX_RECORDS)
 _cid = 0
 
 
+_TZ_CN = datetime.timezone(datetime.timedelta(hours=8))
+
+
 def _now():
-    return datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    return datetime.datetime.now(_TZ_CN).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def _preload_existing():
+    global _cid
+    if not os.path.exists(LOG_FILE):
+        return
+    try:
+        with open(LOG_FILE, 'r', encoding='utf-8', errors='ignore') as f:
+            lines = collections.deque(f, maxlen=MAX_RECORDS)
+        for ln in lines:
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                rec = json.loads(ln)
+            except Exception:
+                continue
+            if isinstance(rec, dict):
+                _buf.append(rec)
+                c = rec.get('cid')
+                if isinstance(c, int) and c > _cid:
+                    _cid = c
+    except Exception:
+        pass
+
+
+_preload_existing()
 
 
 def _cap(s):

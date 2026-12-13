@@ -763,23 +763,29 @@ def notify_new_api(order, cfg=None):
     qs = urllib.parse.urlencode(params)
     path = '/api/user/epay/notify?' + qs
 
-    conn = http.client.HTTPConnection(config.UPSTREAM_HOST, config.UPSTREAM_PORT, timeout=15)
-    try:
-        conn.request('GET', path, headers={'Host': '127.0.0.1'})
-        resp = conn.getresponse()
-        body = resp.read().decode('utf-8', 'replace')
-        ok = (resp.status == 200 and 'success' in body.lower())
-        if not ok:
-            log.warning('epay notify upstream returned %s: %s', resp.status, body[:200])
-        return ok, f'HTTP {resp.status}: {body[:120]}'
-    except Exception as e:
-        log.error('epay notify upstream failed: %s', e)
-        return False, str(e)
-    finally:
+    last_msg = 'unknown'
+    for attempt in range(2):
+        conn = http.client.HTTPConnection(config.UPSTREAM_HOST, config.UPSTREAM_PORT, timeout=15)
         try:
-            conn.close()
-        except Exception:
-            pass
+            conn.request('GET', path, headers={'Host': '127.0.0.1'})
+            resp = conn.getresponse()
+            body = resp.read().decode('utf-8', 'replace')
+            ok = (resp.status == 200 and 'success' in body.lower())
+            if ok:
+                return True, f'HTTP {resp.status}: {body[:120]}'
+            last_msg = f'HTTP {resp.status}: {body[:120]}'
+            log.warning('epay notify attempt #%d returned %s', attempt + 1, last_msg)
+        except Exception as e:
+            last_msg = str(e)
+            log.error('epay notify attempt #%d failed: %s', attempt + 1, e)
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if attempt == 0:
+            time.sleep(1.2)
+    return False, last_msg
 
 
 def mark_order_paid(out_trade_no, tx_hash='', trade_no='', manual=False):
@@ -1120,6 +1126,63 @@ def _watcher_loop():
         except Exception as e:
             log.warning('usdt watcher loop error: %s', e)
             time.sleep(10)
+
+
+def test_watchers(cfg=None):
+    """管理端一键测试 Gate 只读 API 与已启用 USDT 链上 RPC 连通性与耗时。"""
+    cfg = cfg or load_config()
+    results = []
+    nets = active_usdt_networks(cfg)
+    gate_key = (cfg['usdt'].get('gate_api_key') or '').strip()
+    gate_sec = (cfg['usdt'].get('gate_api_secret') or '').strip()
+    gate_uid = ((cfg['usdt'].get('addresses') or {}).get('gate_internal') or '').strip()
+
+    for net_key, addr, meta in nets:
+        t0 = time.time()
+        try:
+            if meta['kind'] == 'gate':
+                if not (gate_key and gate_sec):
+                    results.append({
+                        'channel': 'gate_internal', 'label': meta['short'],
+                        'ok': True, 'mode': 'manual', 'ms': 0,
+                        'detail': 'UID 已配置（未填 Gate 只读 API，当前为手动核验模式）',
+                    })
+                    continue
+                now = int(time.time())
+                deps = _gate_v4_get('/api/v4/wallet/deposits', {'currency': 'USDT', 'from': now - 3600, 'to': now + 60}, gate_key, gate_sec)
+                pushes = _gate_v4_get('/api/v4/wallet/push', {'from': now - 3600, 'to': now + 60}, gate_key, gate_sec)
+                ms = int((time.time() - t0) * 1000)
+                d_cnt = len(deps) if isinstance(deps, list) else 0
+                p_cnt = len(pushes) if isinstance(pushes, list) else 0
+                results.append({
+                    'channel': 'gate_internal', 'label': meta['short'],
+                    'ok': True, 'mode': 'auto', 'ms': ms,
+                    'detail': f'只读 API 连通正常（近1小时 deposits={d_cnt}, push={p_cnt}，UID={gate_uid}）',
+                })
+            elif meta['kind'] == 'tron':
+                txs = _fetch_trc20_transfers(addr, cfg['usdt'].get('trongrid_api_key') or '')
+                ms = int((time.time() - t0) * 1000)
+                results.append({
+                    'channel': net_key, 'label': meta['short'],
+                    'ok': True, 'mode': 'auto', 'ms': ms,
+                    'detail': f'TronGrid 连通正常（近期入账={len(txs)}）',
+                })
+            else:
+                txs = _fetch_evm_transfers(net_key, addr)
+                ms = int((time.time() - t0) * 1000)
+                results.append({
+                    'channel': net_key, 'label': meta['short'],
+                    'ok': True, 'mode': 'auto', 'ms': ms,
+                    'detail': f'公开 RPC 连通正常（近期入账={len(txs)}）',
+                })
+        except Exception as e:
+            ms = int((time.time() - t0) * 1000)
+            results.append({
+                'channel': net_key, 'label': meta['short'],
+                'ok': False, 'mode': 'error', 'ms': ms,
+                'detail': str(e)[:180],
+            })
+    return results
 
 
 def start_watcher():

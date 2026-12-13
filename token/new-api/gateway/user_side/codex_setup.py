@@ -414,7 +414,7 @@ def _render_page(default_tool='workbuddy'):
       <div class="tbl-wrap">
         <table>
           <thead>
-            <tr><th>厂商</th><th>模型 ID</th><th>显示名称</th><th>上下文</th><th>输入 / 输出（$/1M）</th><th>说明</th><th>操作</th></tr>
+            <tr><th>厂商</th><th>模型 ID</th><th>显示名称</th><th>上下文</th><th>输入 / 输出（U / 1M）</th><th>说明</th><th>操作</th></tr>
           </thead>
           <tbody id="tbModels"></tbody>
         </table>
@@ -583,7 +583,7 @@ for(const m of MODELS){{
 $('tbModels').innerHTML = MODELS.map(m => {{
   const vc = m.vendor==='OpenAI'?'b-openai':(m.vendor==='Anthropic'?'b-anthropic':'b-google');
   const ctxStr = m.ctx >= 1000000 ? '1M' : `${{Math.round(m.ctx/1000)}}K`;
-  return `<tr><td><span class="badge ${{vc}}">${{m.vendor}}</span></td><td class="mono">${{m.id}}</td><td>${{m.name}}</td><td class="mono">${{ctxStr}}</td><td class="mono">$${{Number(m.in_usd).toFixed(2)}} / $${{Number(m.out_usd).toFixed(2)}}</td><td style="color:var(--muted)">${{m.desc}}</td><td><button class="btn sm" data-copy-val="${{m.id}}">复制 ID</button></td></tr>`;
+  return `<tr><td><span class="badge ${{vc}}">${{m.vendor}}</span></td><td class="mono">${{m.id}}</td><td>${{m.name}}</td><td class="mono">${{ctxStr}}</td><td class="mono">${{Number(m.in_usd).toFixed(2)}} U / ${{Number(m.out_usd).toFixed(2)}} U</td><td style="color:var(--muted)">${{m.desc}}</td><td><button class="btn sm" data-copy-val="${{m.id}}">复制 ID</button></td></tr>`;
 }}).join('');
 
 $('toolTabs').querySelectorAll('.tool-tab').forEach(b => b.addEventListener('click', () => switchTool(b.dataset.tool)));
