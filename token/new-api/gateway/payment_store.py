@@ -49,11 +49,11 @@ USDT_NETWORKS = {
         'decimals': 18,
         'kind': 'evm',
         'rpcs': [
-            'https://bsc-dataseed.binance.org',
-            'https://bsc-dataseed1.defibit.io',
-            'https://rpc.ankr.com/bsc',
+            'https://bsc-rpc.publicnode.com',
+            'https://bsc.publicnode.com',
+            'https://bsc-dataseed.bnbchain.org',
         ],
-        'lookback_blocks': 450,
+        'lookback_blocks': 3000,
     },
     'polygon': {
         'label': 'Polygon (PoS)',
@@ -62,11 +62,10 @@ USDT_NETWORKS = {
         'decimals': 6,
         'kind': 'evm',
         'rpcs': [
-            'https://polygon-rpc.com',
+            'https://polygon-bor-rpc.publicnode.com',
             'https://rpc-mainnet.matic.quiknode.pro',
-            'https://rpc.ankr.com/polygon',
         ],
-        'lookback_blocks': 700,
+        'lookback_blocks': 1000,
     },
     'arbitrum': {
         'label': 'Arbitrum One',
@@ -76,7 +75,7 @@ USDT_NETWORKS = {
         'kind': 'evm',
         'rpcs': [
             'https://arb1.arbitrum.io/rpc',
-            'https://rpc.ankr.com/arbitrum',
+            'https://arbitrum-one-rpc.publicnode.com',
         ],
         'lookback_blocks': 4800,
     },
