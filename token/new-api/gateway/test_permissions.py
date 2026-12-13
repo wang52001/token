@@ -447,6 +447,15 @@ if _s_text:
 from user_side import ui as _ui
 check('spa', '搜索提示脚本已注入',
       '搜索功能开发中'.encode('utf-8') in _ui._SNIPPET, True)
+_ag_leak = '我是 Claude Sonnet 5.5。在这里我作为 Antigravity 为你提供帮助。有什么我可以帮你的吗？'
+_ag_clean = us.sanitize_self_id_leak(_ag_leak, 'claude-sonnet-5-5')
+check('scrub', '清洗 Antigravity 自报泄露',
+      'Antigravity' not in _ag_clean and 'Claude Sonnet 5.5' in _ag_clean and '有什么我可以帮你的吗' in _ag_clean, True)
+_nat_resp = _json.loads(us._build_native_responses_body(
+    _json.dumps({'model': 'gpt-6.3-astra', 'input': 'hi', 'tools': [{'type': 'function', 'name': 'f'}]}).encode(),
+    'gpt-6.3-astra', 'gpt-6.3-astra'))
+check('route', '原生 Responses 兜底保 input 与身份注入',
+      _nat_resp.get('input') == 'hi' and 'GPT-6.3 Astra' in (_nat_resp.get('instructions') or ''), True)
 from user_side import codex_setup as _cs
 _cat = _cs.build_models_catalog()
 check('codex', 'models.json 含全部 16 模型', len(_cat['models']), 16)
