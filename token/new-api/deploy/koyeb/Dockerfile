@@ -15,7 +15,10 @@ ENV TZ=Asia/Shanghai \
     USER_DOMAIN=new-api.jdhsf.top \
     ADMIN_DOMAIN=new-api-admin.jdhsf.top \
     USER_LOG_FILE=/tmp/gateway-user.log \
-    ADMIN_LOG_FILE=/tmp/gateway-admin.log
+    ADMIN_LOG_FILE=/tmp/gateway-admin.log \
+    USER_SESSION_ACTIVE_LIMIT=500 \
+    USER_SESSION_ISSUANCE_LIMIT=1000 \
+    USER_SESSION_ISSUANCE_WINDOW_SECONDS=86400
 
 # 对外只暴露网关（$PORT）；new-api 在容器内 127.0.0.1:3000
 EXPOSE 3001

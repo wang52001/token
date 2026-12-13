@@ -30,6 +30,7 @@
   5. 限模令牌：收敛为 48 个名字（16 展示名 + 16 对话别名 + 16 反重力别名），删掉旧模型名
 """
 
+import atexit
 import json
 import os
 import sys
@@ -97,6 +98,16 @@ def req(method, path, body=None):
     return 0, None
 
 
+def logout():
+    global TOKEN
+    if TOKEN:
+        try:
+            req('POST', '/api/user/auth/logout')
+        except Exception:
+            pass
+        TOKEN = ''
+
+
 def login():
     global TOKEN
     if not PASS:
@@ -107,6 +118,7 @@ def login():
         print('登录失败:', st, json.dumps(b, ensure_ascii=False)[:300])
         sys.exit(1)
     TOKEN = b['data']['access_token']
+    atexit.register(logout)
 
 
 def items_of(payload):

@@ -1,10 +1,13 @@
-"""gateway/admin_side/policy_panel.py - 管理端「路由与费率」控制面板与 API
+"""gateway/admin_side/policy_panel.py - 管理端「路由与费率 / 登录会话 / 对话记录」控制台与 API
 
-仅挂载在管理端（/gw-admin/console、/gw-admin/policy），用户端路由表已将 /gw-admin
-明确封禁为 404。不引用 user_side 任何模块，仅通过 policy_store 读写共享策略文件。
+仅挂载在管理端（/gw-admin/console、/gw-admin/sessions、/gw-admin/conversations、/gw-admin/policy），
+用户端路由表已将 /gw-admin 明确封禁为 404。不引用 user_side 任何模块，仅通过 policy_store /
+conversation_store 读写共享数据。
 
-鉴权：/gw-admin/policy 的 GET/PUT 均透传当前会话 Cookie/Authorization 到上游
-new-api 的 GET /api/user/self，必须验证 role >= 10（管理员）后才放行。
+鉴权：管理端数据 API（/gw-admin/policy、/gw-admin/conversations?format=json）均透传当前会话
+Cookie / Authorization(Bearer) 到上游 new-api 的 GET /api/user/self，必须验证 role >= 10（管理员）
+后才放行；前端 HTML 壳页自动通过 POST /api/user/auth/refresh 换取短期 Bearer Token，完整兼容
+new-api v1.0.0-rc.35 的 HttpOnly Refresh Cookie + 内存 JWT 机制。
 """
 
 import http.client
@@ -38,7 +41,7 @@ def verify_admin(headers):
     fwd = {}
     for k, v in headers.items():
         lk = k.lower()
-        if lk in ('cookie', 'authorization', 'new-api-user'):
+        if lk in ('cookie', 'authorization', 'new-api-user', 'x-auth-session'):
             if lk == 'authorization' and v.startswith('Basic '):
                 continue
             fwd[k] = v
@@ -167,7 +170,8 @@ _CONSOLE_HTML = r"""<!doctype html>
     </div>
     <div class="row" style="margin:0">
       <a class="btn sec" href="/console/channel" style="text-decoration:none">← 返回渠道管理</a>
-      <a class="btn sec" href="/gw-admin/conversations" style="text-decoration:none">对话记录</a>
+      <a class="btn sec" href="/gw-admin/sessions" style="text-decoration:none">🔐 登录会话</a>
+      <a class="btn sec" href="/gw-admin/conversations" style="text-decoration:none">💬 对话记录</a>
       <button class="btn" id="btnReload">刷新</button>
       <button class="btn ok" id="btnSave">保存并立即生效</button>
       <button class="btn" id="btnSyncRatios" style="background:var(--warn);color:#291500">同步真实倍率到 new-api</button>
@@ -230,10 +234,61 @@ _CONSOLE_HTML = r"""<!doctype html>
 </div>
 <script>
 let STATE = null;
+const _AUTH = { token: '', sid: '', uid: '' };
 const $ = id => document.getElementById(id);
-function showMsg(t, ok){const m=$('msg');m.textContent=t;m.className='msg '+(ok?'ok':'err');}
+function showMsg(t, ok, loginLink){
+  const m=$('msg');
+  m.className='msg '+(ok?'ok':'err');
+  if(loginLink){
+    const redir = encodeURIComponent(location.pathname + location.search);
+    m.innerHTML = t + ' <a href="/sign-in?redirect=' + redir + '" style="color:#fff;text-decoration:underline;margin-left:8px">点此前往管理端登录 →</a>';
+  }else{
+    m.textContent=t;
+  }
+}
 function num(v,d){const f=parseFloat(v);return (isFinite(f)&&f>0)?f:d;}
 function fmt(n,p=2){return Number(n).toFixed(p);}
+function authHeaders(extra){
+  const h = Object.assign({}, extra || {});
+  if(_AUTH.token) h['Authorization'] = 'Bearer ' + _AUTH.token;
+  if(_AUTH.uid) h['New-Api-User'] = String(_AUTH.uid);
+  if(_AUTH.sid) h['X-Auth-Session'] = String(_AUTH.sid);
+  return h;
+}
+async function refreshAccessToken(){
+  const hdr = _AUTH.sid ? {'X-Auth-Session': String(_AUTH.sid)} : {};
+  let res = await fetch('/api/user/auth/refresh', {method:'POST', credentials:'include', headers:hdr});
+  if(res.status === 409 && _AUTH.sid){
+    _AUTH.sid = '';
+    res = await fetch('/api/user/auth/refresh', {method:'POST', credentials:'include'});
+  }
+  if(!res.ok) return false;
+  let j = null;
+  try{ j = await res.json(); }catch(_){ return false; }
+  const d = (j && j.data) || {};
+  const tok = d.access_token || d.token || '';
+  const uid = (d.user && d.user.id) || d.id || d.user_id || '';
+  const sid = d.sid || d.session_id || '';
+  if(tok) _AUTH.token = tok;
+  if(uid) _AUTH.uid = String(uid);
+  if(sid) _AUTH.sid = String(sid);
+  return !!tok;
+}
+async function authFetch(url, opts){
+  if(!_AUTH.token){ try{ await refreshAccessToken(); }catch(_){} }
+  const build = () => Object.assign({}, opts || {}, {
+    credentials:'include',
+    headers: authHeaders((opts && opts.headers) || {}),
+  });
+  let res = await fetch(url, build());
+  if(res.status === 401){
+    _AUTH.token = '';
+    if(await refreshAccessToken()){
+      res = await fetch(url, build());
+    }
+  }
+  return res;
+}
 
 function renderPreview(){
   const ag = $('r_ag_on').checked, pg = $('r_pref_gem').checked, co = $('r_chat_only').checked;
@@ -328,9 +383,9 @@ function collectPayload(){
 
 async function loadPolicy(){
   try{
-    const res = await fetch('/gw-admin/policy', {credentials:'include'});
+    const res = await authFetch('/gw-admin/policy');
     const data = await res.json();
-    if(!res.ok || !data.success){showMsg(data.message || '加载失败（请先登录管理端）', false);return;}
+    if(!res.ok || !data.success){showMsg(data.message || '加载失败（请先登录管理端）', false, res.status===401);return;}
     STATE = data;
     fillForm();
     showMsg('已加载当前策略：' + data.policy_file, true);
@@ -340,13 +395,13 @@ async function loadPolicy(){
 async function savePolicy(){
   $('btnSave').disabled = true;
   try{
-    const res = await fetch('/gw-admin/policy', {
-      method:'PUT', credentials:'include',
+    const res = await authFetch('/gw-admin/policy', {
+      method:'PUT',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify(collectPayload()),
     });
     const data = await res.json();
-    if(!res.ok || !data.success){showMsg(data.message || '保存失败', false);return;}
+    if(!res.ok || !data.success){showMsg(data.message || '保存失败', false, res.status===401);return;}
     STATE = data;
     fillForm();
     showMsg('已保存并立即热生效！（如修改了后台真实价，记得同步 new-api 倍率）', true);
@@ -364,7 +419,7 @@ $('btnSyncRatios').addEventListener('click', async () => {
   $('btnSyncRatios').disabled = true;
   try{
     await savePolicy();
-    const optRes = await fetch('/api/option/', {credentials:'include'});
+    const optRes = await authFetch('/api/option/');
     const optData = await optRes.json();
     const list = (optData && optData.data) || [];
     const byKey = {};
@@ -381,13 +436,13 @@ $('btnSyncRatios').addEventListener('click', async () => {
         cr[name] = rCr;
       }
     }
-    const r1 = await fetch('/api/option/', {
-      method:'PUT', credentials:'include',
+    const r1 = await authFetch('/api/option/', {
+      method:'PUT',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({key:'ModelRatio', value: JSON.stringify(mr)}),
     }).then(r=>r.json());
-    const r2 = await fetch('/api/option/', {
-      method:'PUT', credentials:'include',
+    const r2 = await authFetch('/api/option/', {
+      method:'PUT',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({key:'CompletionRatio', value: JSON.stringify(cr)}),
     }).then(r=>r.json());
@@ -424,6 +479,498 @@ loadPolicy();
 """.encode('utf-8')
 
 
+_SESSIONS_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>中转站 · 登录会话管理</title>
+<style>
+  :root{--bg:#0f172a;--card:#1e293b;--line:#334155;--text:#e2e8f0;--muted:#94a3b8;--pri:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--err:#ef4444;}
+  *{box-sizing:border-box}
+  body{margin:0;padding:24px;background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1360px;margin:0 auto}
+  .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:12px}
+  h1{margin:0;font-size:20px}
+  .sub{color:var(--muted);font-size:13px;margin-top:4px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:18px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  input[type=text]{background:#0b1220;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 10px;font-size:13px;min-width:260px}
+  .btn{background:var(--pri);color:#062033;border:none;border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;font-size:13px;text-decoration:none;display:inline-flex;align-items:center;gap:4px}
+  .btn.sec{background:#334155;color:#e2e8f0}
+  .btn.danger{background:var(--err);color:#fff}
+  .btn.warn{background:var(--warn);color:#291500}
+  .btn.sm{padding:5px 10px;font-size:12px;border-radius:6px}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .msg{padding:10px 14px;border-radius:8px;margin-bottom:14px;display:none;font-weight:600}
+  .msg.ok{display:block;background:#14532d;color:#bbf7d0;border:1px solid #22c55e}
+  .msg.err{display:block;background:#450a0a;color:#fecaca;border:1px solid #ef4444}
+  .stats{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+  .stat{background:#0b1220;border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-width:160px}
+  .stat .k{font-size:12px;color:var(--muted)}
+  .stat .v{font-size:20px;font-weight:700;color:#fff;margin-top:2px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:10px 8px;text-align:left;vertical-align:middle}
+  th{color:var(--muted);font-weight:600;white-space:nowrap}
+  tr:hover td{background:rgba(56,189,248,.04)}
+  .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
+  .b-cur{background:#14532d;color:#86efac;border:1px solid #22c55e}
+  .b-oth{background:#1e3a8a;color:#93c5fd}
+  .mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
+  .tiny{font-size:11px;color:var(--muted);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .empty{text-align:center;color:var(--muted);padding:32px 12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>中转站 · 登录会话管理（多端在线 &amp; 定向踢出）</h1>
+      <div class="sub">允许单账号多设备同时登录（上限已放宽至 500）· 在此查看全部在线设备，可按行单独踢出或勾选批量踢出</div>
+    </div>
+    <div class="row">
+      <a class="btn sec" href="/console/channel">← 渠道管理</a>
+      <a class="btn sec" href="/gw-admin/console">⚙ 路由与费率</a>
+      <a class="btn sec" href="/gw-admin/conversations">💬 对话记录</a>
+      <button class="btn" id="btnReload">刷新列表</button>
+    </div>
+  </div>
+  <div id="msg" class="msg"></div>
+
+  <div class="stats">
+    <div class="stat"><div class="k">当前活跃会话数</div><div class="v" id="stTotal">-</div></div>
+    <div class="stat"><div class="k">其他可踢出设备</div><div class="v" id="stOthers">-</div></div>
+    <div class="stat"><div class="k">当前账号</div><div class="v" id="stUser" style="font-size:16px">-</div></div>
+    <div class="stat"><div class="k">多端上限配置</div><div class="v" style="font-size:16px;color:#86efac">500 设备</div></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:14px">
+      <input type="text" id="qFilter" placeholder="按设备、IP、登录方式或会话 ID 筛选…">
+      <div class="row">
+        <button class="btn danger" id="btnKickSelected" disabled>踢出所选 (0)</button>
+        <button class="btn warn" id="btnKickOthers">一键踢出其他全部设备</button>
+      </div>
+    </div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:34px"><input type="checkbox" id="chkAll" title="全选非当前设备"></th>
+            <th>状态</th>
+            <th>设备 / 客户端</th>
+            <th>IP / 登录方式</th>
+            <th>登录时间</th>
+            <th>最近活跃</th>
+            <th>过期时间</th>
+            <th>会话 ID</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="sessRows"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+<script>
+const _AUTH = { token: '', sid: '', uid: '', username: '' };
+let SESSIONS = [];
+const SELECTED = new Set();
+const $ = id => document.getElementById(id);
+
+function showMsg(t, ok, loginLink){
+  const m = $('msg');
+  m.className = 'msg ' + (ok ? 'ok' : 'err');
+  if(loginLink){
+    const redir = encodeURIComponent(location.pathname + location.search);
+    m.innerHTML = t + ' <a href="/sign-in?redirect=' + redir + '" style="color:#fff;text-decoration:underline;margin-left:8px">点此前往管理端登录 →</a>';
+  }else{
+    m.textContent = t;
+  }
+}
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function authHeaders(extra){
+  const h = Object.assign({}, extra || {});
+  if(_AUTH.token) h['Authorization'] = 'Bearer ' + _AUTH.token;
+  if(_AUTH.uid) h['New-Api-User'] = String(_AUTH.uid);
+  if(_AUTH.sid) h['X-Auth-Session'] = String(_AUTH.sid);
+  return h;
+}
+async function refreshAccessToken(){
+  const hdr = _AUTH.sid ? {'X-Auth-Session': String(_AUTH.sid)} : {};
+  let res = await fetch('/api/user/auth/refresh', {method:'POST', credentials:'include', headers:hdr});
+  if(res.status === 409 && _AUTH.sid){
+    _AUTH.sid = '';
+    res = await fetch('/api/user/auth/refresh', {method:'POST', credentials:'include'});
+  }
+  if(!res.ok) return false;
+  let j = null;
+  try{ j = await res.json(); }catch(_){ return false; }
+  const d = (j && j.data) || {};
+  const tok = d.access_token || d.token || '';
+  const uid = (d.user && d.user.id) || d.id || d.user_id || '';
+  const uname = (d.user && d.user.username) || d.username || '';
+  const sid = d.sid || d.session_id || '';
+  if(tok) _AUTH.token = tok;
+  if(uid) _AUTH.uid = String(uid);
+  if(uname) _AUTH.username = String(uname);
+  if(sid) _AUTH.sid = String(sid);
+  return !!tok;
+}
+async function authFetch(url, opts){
+  if(!_AUTH.token){ try{ await refreshAccessToken(); }catch(_){} }
+  const build = () => Object.assign({}, opts || {}, {
+    credentials:'include',
+    headers: authHeaders((opts && opts.headers) || {}),
+  });
+  let res = await fetch(url, build());
+  if(res.status === 401){
+    _AUTH.token = '';
+    if(await refreshAccessToken()){
+      res = await fetch(url, build());
+    }
+  }
+  return res;
+}
+function fmtTs(v){
+  if(!v) return '-';
+  let d = null;
+  if(typeof v === 'number'){
+    d = new Date(v > 1e12 ? v : v * 1000);
+  }else if(/^\d+$/.test(String(v))){
+    const n = Number(v);
+    d = new Date(n > 1e12 ? n : n * 1000);
+  }else{
+    d = new Date(v);
+  }
+  if(!d || isNaN(d.getTime())) return String(v);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function parseUA(ua){
+  const s = String(ua || '');
+  if(!s) return '未知客户端';
+  let app = '浏览器';
+  if(/Python-urllib|python-requests|httpx|aiohttp/i.test(s)) app = 'Python 脚本';
+  else if(/curl\//i.test(s)) app = 'curl 工具';
+  else if(/Edg\//i.test(s)) app = 'Edge';
+  else if(/Chrome\//i.test(s)) app = 'Chrome';
+  else if(/Firefox\//i.test(s)) app = 'Firefox';
+  else if(/Safari\//i.test(s)) app = 'Safari';
+  let os = '';
+  if(/Windows/i.test(s)) os = 'Windows';
+  else if(/iPhone|iPad/i.test(s)) os = 'iOS';
+  else if(/Android/i.test(s)) os = 'Android';
+  else if(/Macintosh|Mac OS/i.test(s)) os = 'macOS';
+  else if(/Linux/i.test(s)) os = 'Linux';
+  return os ? `${app} · ${os}` : app;
+}
+function normSession(raw){
+  return {
+    sid: String(raw.sid || raw.id || raw.session_id || ''),
+    current: !!(raw.current || raw.is_current),
+    ip: String(raw.ip || raw.client_ip || '-'),
+    ua: String(raw.user_agent || raw.ua || ''),
+    method: String(raw.login_method || raw.method || 'password'),
+    created: raw.created_at || raw.created || 0,
+    active: raw.last_active_at || raw.last_used_at || raw.updated_at || 0,
+    expires: raw.expires_at || raw.expire_at || 0,
+  };
+}
+function updateSelBtn(){
+  const n = SELECTED.size;
+  $('btnKickSelected').textContent = `踢出所选 (${n})`;
+  $('btnKickSelected').disabled = n === 0;
+}
+function render(){
+  const q = ($('qFilter').value || '').trim().toLowerCase();
+  const list = SESSIONS.filter(s => {
+    if(!q) return true;
+    return (s.ip + ' ' + s.ua + ' ' + parseUA(s.ua) + ' ' + s.sid + ' ' + s.method).toLowerCase().includes(q);
+  });
+  const others = SESSIONS.filter(s => !s.current).length;
+  $('stTotal').textContent = String(SESSIONS.length);
+  $('stOthers').textContent = String(others);
+  $('stUser').textContent = _AUTH.username || (_AUTH.uid ? ('UID #' + _AUTH.uid) : '已登录');
+  $('btnKickOthers').disabled = others === 0;
+  const tb = $('sessRows');
+  if(!list.length){
+    tb.innerHTML = '<tr><td colspan="9" class="empty">暂无匹配的活跃会话</td></tr>';
+    $('chkAll').checked = false;
+    updateSelBtn();
+    return;
+  }
+  tb.innerHTML = '';
+  let allChecked = true, selectable = 0;
+  for(const s of list){
+    const tr = document.createElement('tr');
+    const checked = !s.current && SELECTED.has(s.sid);
+    if(!s.current){ selectable++; if(!checked) allChecked = false; }
+    const sidShort = s.sid.length > 14 ? (s.sid.slice(0, 8) + '…' + s.sid.slice(-4)) : s.sid;
+    tr.innerHTML = `
+      <td>${s.current ? '' : `<input type="checkbox" data-chk="${esc(s.sid)}" ${checked ? 'checked' : ''}>`}</td>
+      <td>${s.current ? '<span class="badge b-cur">当前设备</span>' : '<span class="badge b-oth">在线设备</span>'}</td>
+      <td><b>${esc(parseUA(s.ua))}</b><div class="tiny" title="${esc(s.ua)}">${esc(s.ua || '-')}</div></td>
+      <td><div class="mono">${esc(s.ip)}</div><div class="tiny">${esc(s.method)}</div></td>
+      <td class="mono">${esc(fmtTs(s.created))}</td>
+      <td class="mono">${esc(fmtTs(s.active))}</td>
+      <td class="mono">${esc(fmtTs(s.expires))}</td>
+      <td class="mono" title="${esc(s.sid)}">${esc(sidShort)}</td>
+      <td>${s.current
+        ? `<button class="btn sec sm" data-kick="${esc(s.sid)}" data-cur="1">退出当前</button>`
+        : `<button class="btn danger sm" data-kick="${esc(s.sid)}" data-cur="0">踢下线</button>`}</td>`;
+    tb.appendChild(tr);
+  }
+  $('chkAll').checked = selectable > 0 && allChecked;
+  tb.querySelectorAll('input[data-chk]').forEach(el => {
+    el.addEventListener('change', e => {
+      const sid = e.target.dataset.chk;
+      if(e.target.checked) SELECTED.add(sid); else SELECTED.delete(sid);
+      updateSelBtn();
+    });
+  });
+  tb.querySelectorAll('button[data-kick]').forEach(btn => {
+    btn.addEventListener('click', () => kickOne(btn.dataset.kick, btn.dataset.cur === '1'));
+  });
+  updateSelBtn();
+}
+async function loadSessions(){
+  $('btnReload').disabled = true;
+  try{
+    if(!_AUTH.username){
+      const me = await authFetch('/api/user/self');
+      if(me.ok){
+        const mj = await me.json();
+        const u = (mj && mj.data) || {};
+        if(u.username) _AUTH.username = u.username;
+        if(u.id) _AUTH.uid = String(u.id);
+      }
+    }
+    const res = await authFetch('/api/user/sessions');
+    let j = null;
+    try{ j = await res.json(); }catch(_){}
+    if(!res.ok || !j || j.success === false){
+      showMsg((j && j.message) || '请先在管理端登录管理员账号', false, res.status === 401);
+      $('sessRows').innerHTML = '<tr><td colspan="9" class="empty">未登录或会话已失效，请先登录管理端</td></tr>';
+      return;
+    }
+    const raw = j.data;
+    const arr = Array.isArray(raw) ? raw
+      : (raw && Array.isArray(raw.items) ? raw.items
+      : (raw && Array.isArray(raw.sessions) ? raw.sessions : []));
+    SESSIONS = arr.map(normSession).filter(s => s.sid);
+    for(const sid of Array.from(SELECTED)){
+      if(!SESSIONS.some(s => s.sid === sid && !s.current)) SELECTED.delete(sid);
+    }
+    render();
+    showMsg(`已刷新：当前共 ${SESSIONS.length} 个活跃登录会话。`, true);
+  }catch(e){
+    showMsg('加载会话失败：' + e, false);
+  }finally{
+    $('btnReload').disabled = false;
+  }
+}
+async function kickOne(sid, isCur){
+  const tip = isCur
+    ? '确定退出【当前正在使用】的这个登录会话吗？退出后本页需要重新登录。'
+    : `确定把会话 ${sid.slice(0, 12)}… 踢下线吗？`;
+  if(!confirm(tip)) return;
+  try{
+    const res = await authFetch('/api/user/sessions/' + encodeURIComponent(sid), {method:'DELETE'});
+    let j = null;
+    try{ j = await res.json(); }catch(_){}
+    if(!res.ok || (j && j.success === false)){
+      showMsg('踢出失败：' + ((j && j.message) || res.status), false);
+      return;
+    }
+    SELECTED.delete(sid);
+    if(isCur){
+      showMsg('已退出当前会话，正在跳转登录页…', true);
+      setTimeout(() => { location.href = '/sign-in'; }, 800);
+      return;
+    }
+    showMsg('已成功将该设备踢下线！', true);
+    await loadSessions();
+  }catch(e){
+    showMsg('踢出异常：' + e, false);
+  }
+}
+async function kickSelected(){
+  const list = Array.from(SELECTED);
+  if(!list.length) return;
+  if(!confirm(`确定将选中的 ${list.length} 个登录设备全部踢下线吗？`)) return;
+  $('btnKickSelected').disabled = true;
+  let okCnt = 0, failCnt = 0;
+  for(const sid of list){
+    try{
+      const res = await authFetch('/api/user/sessions/' + encodeURIComponent(sid), {method:'DELETE'});
+      if(res.ok){ okCnt++; SELECTED.delete(sid); } else { failCnt++; }
+    }catch(_){ failCnt++; }
+  }
+  await loadSessions();
+  showMsg(`批量踢出完成：成功 ${okCnt} 个${failCnt ? `，失败 ${failCnt} 个` : ''}。`, failCnt === 0);
+}
+async function kickOthers(){
+  const others = SESSIONS.filter(s => !s.current).length;
+  if(!others) return;
+  if(!confirm(`确定一键踢出除当前浏览器外的全部 ${others} 个其他设备吗？`)) return;
+  $('btnKickOthers').disabled = true;
+  try{
+    const res = await authFetch('/api/user/sessions/revoke-others', {method:'POST'});
+    let j = null;
+    try{ j = await res.json(); }catch(_){}
+    if(!res.ok || (j && j.success === false)){
+      showMsg('一键踢出失败：' + ((j && j.message) || res.status), false);
+      return;
+    }
+    SELECTED.clear();
+    await loadSessions();
+    showMsg('已一键踢出所有其他登录设备，仅保留当前设备！', true);
+  }catch(e){
+    showMsg('操作异常：' + e, false);
+  }finally{
+    $('btnKickOthers').disabled = false;
+  }
+}
+$('chkAll').addEventListener('change', e => {
+  const checked = e.target.checked;
+  for(const s of SESSIONS){
+    if(s.current) continue;
+    if(checked) SELECTED.add(s.sid); else SELECTED.delete(s.sid);
+  }
+  render();
+});
+$('qFilter').addEventListener('input', render);
+$('btnReload').addEventListener('click', loadSessions);
+$('btnKickSelected').addEventListener('click', kickSelected);
+$('btnKickOthers').addEventListener('click', kickOthers);
+loadSessions();
+</script>
+</body>
+</html>
+""".encode('utf-8')
+
+
+_CONVERSATIONS_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>中转站 · 对话记录审计</title>
+<style>
+  :root{--bg:#0f172a;--card:#1e293b;--line:#334155;--text:#e2e8f0;--muted:#94a3b8;--pri:#38bdf8;--ok:#22c55e;--err:#ef4444;}
+  *{box-sizing:border-box}
+  body{margin:0;padding:24px;background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1280px;margin:0 auto}
+  .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:12px}
+  h1{margin:0;font-size:20px}
+  .sub{color:var(--muted);font-size:13px;margin-top:4px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .btn{background:var(--pri);color:#062033;border:none;border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;font-size:13px;text-decoration:none}
+  .btn.sec{background:#334155;color:#e2e8f0}
+  .msg{padding:10px 14px;border-radius:8px;margin-bottom:14px;display:none;font-weight:600}
+  .msg.ok{display:block;background:#14532d;color:#bbf7d0;border:1px solid #22c55e}
+  .msg.err{display:block;background:#450a0a;color:#fecaca;border:1px solid #ef4444}
+  .rec{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--pri);border-radius:10px;padding:12px 14px;margin-bottom:12px}
+  .rec.resp{border-left-color:var(--ok)}
+  .meta{color:var(--muted);font-size:12px;margin-bottom:6px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+  pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px;color:#e2e8f0;max-height:420px;overflow:auto}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>中转站 · 对话记录审计</h1>
+      <div class="sub">仅管理端管理员可见（用户端 404）· 原始请求体与模型响应实时落盘，用于排查工具调用与路由情况</div>
+    </div>
+    <div class="row">
+      <a class="btn sec" href="/console/channel">← 渠道管理</a>
+      <a class="btn sec" href="/gw-admin/console">⚙ 路由与费率</a>
+      <a class="btn sec" href="/gw-admin/sessions">🔐 登录会话</a>
+      <button class="btn" id="btnReload">刷新</button>
+    </div>
+  </div>
+  <div id="msg" class="msg"></div>
+  <div id="list">加载中…</div>
+</div>
+<script>
+const _AUTH = { token: '', sid: '', uid: '' };
+const $ = id => document.getElementById(id);
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function showMsg(t, ok, loginLink){
+  const m = $('msg');
+  m.className = 'msg ' + (ok ? 'ok' : 'err');
+  if(loginLink){
+    const redir = encodeURIComponent(location.pathname + location.search);
+    m.innerHTML = t + ' <a href="/sign-in?redirect=' + redir + '" style="color:#fff;text-decoration:underline;margin-left:8px">点此前往管理端登录 →</a>';
+  }else{ m.textContent = t; }
+}
+function authHeaders(extra){
+  const h = Object.assign({}, extra || {});
+  if(_AUTH.token) h['Authorization'] = 'Bearer ' + _AUTH.token;
+  if(_AUTH.uid) h['New-Api-User'] = String(_AUTH.uid);
+  if(_AUTH.sid) h['X-Auth-Session'] = String(_AUTH.sid);
+  return h;
+}
+async function refreshAccessToken(){
+  const hdr = _AUTH.sid ? {'X-Auth-Session': String(_AUTH.sid)} : {};
+  let res = await fetch('/api/user/auth/refresh', {method:'POST', credentials:'include', headers:hdr});
+  if(res.status === 409 && _AUTH.sid){
+    _AUTH.sid = '';
+    res = await fetch('/api/user/auth/refresh', {method:'POST', credentials:'include'});
+  }
+  if(!res.ok) return false;
+  let j = null;
+  try{ j = await res.json(); }catch(_){ return false; }
+  const d = (j && j.data) || {};
+  if(d.access_token || d.token) _AUTH.token = d.access_token || d.token;
+  if((d.user && d.user.id) || d.id) _AUTH.uid = String((d.user && d.user.id) || d.id);
+  if(d.sid || d.session_id) _AUTH.sid = String(d.sid || d.session_id);
+  return !!_AUTH.token;
+}
+async function authFetch(url, opts){
+  if(!_AUTH.token){ try{ await refreshAccessToken(); }catch(_){} }
+  const build = () => Object.assign({}, opts || {}, {credentials:'include', headers: authHeaders((opts && opts.headers) || {})});
+  let res = await fetch(url, build());
+  if(res.status === 401){
+    _AUTH.token = '';
+    if(await refreshAccessToken()) res = await fetch(url, build());
+  }
+  return res;
+}
+async function load(){
+  try{
+    const q = new URLSearchParams(location.search);
+    const n = q.get('n') || '60';
+    const res = await authFetch('/gw-admin/conversations?format=json&n=' + encodeURIComponent(n));
+    const j = await res.json();
+    if(!res.ok || !j.success){
+      showMsg((j && j.message) || '加载失败（请先登录管理端）', false, res.status === 401);
+      $('list').innerHTML = '';
+      return;
+    }
+    const items = (j.data || []).slice().reverse();
+    showMsg(`已加载最近 ${items.length} 条记录`, true);
+    if(!items.length){ $('list').innerHTML = '<div style="color:#94a3b8;padding:24px;text-align:center">暂无对话记录</div>'; return; }
+    $('list').innerHTML = items.map(r => {
+      const isResp = r.phase === 'response';
+      let txt = isResp ? (r.response || '') : (r.request || '');
+      try{ if(txt.trim().startsWith('{')) txt = JSON.stringify(JSON.parse(txt), null, 2); }catch(_){}
+      return `<div class="rec ${isResp?'resp':''}"><div class="meta">#${esc(r.cid)} · ${esc(r.ts)} · ${esc(r.phase)} · ${esc(r.method)} ${esc(r.path)} · model=${esc(r.model)}</div><pre>${esc(txt)}</pre></div>`;
+    }).join('');
+  }catch(e){ showMsg('加载异常：' + e, false); }
+}
+$('btnReload').addEventListener('click', load);
+load();
+</script>
+</body>
+</html>
+""".encode('utf-8')
+
+
 def handle(handler, method, path, body, headers):
     """处理 /gw-admin/* 管理端专属请求。"""
     bare = path.split('?', 1)[0].rstrip('/')
@@ -432,25 +979,31 @@ def handle(handler, method, path, body, headers):
               b'' if method == 'HEAD' else _CONSOLE_HTML)
         return
 
+    if bare == '/gw-admin/sessions' and method in ('GET', 'HEAD'):
+        _send(handler, 200, 'text/html; charset=utf-8',
+              b'' if method == 'HEAD' else _SESSIONS_HTML)
+        return
+
     if bare == '/gw-admin/conversations':
         if method not in ('GET', 'HEAD'):
             _send_json(handler, 405, {'success': False, 'message': 'Method Not Allowed'})
+            return
+        q = parse_qs(urlparse(path).query)
+        fmt = (q.get('format') or ['html'])[0]
+        if fmt != 'json':
+            _send(handler, 200, 'text/html; charset=utf-8',
+                  b'' if method == 'HEAD' else _CONVERSATIONS_HTML)
             return
         ok, st, msg = verify_admin(headers)
         if not ok:
             _send_json(handler, st, {'success': False, 'message': msg})
             return
-        q = parse_qs(urlparse(path).query)
         try:
             n = int((q.get('n') or ['60'])[0])
         except Exception:
             n = 60
         recs = conversation_store.recent(n)
-        if (q.get('format') or ['html'])[0] == 'json':
-            _send_json(handler, 200, {'success': True, 'data': recs})
-            return
-        html = conversation_store.render_html(recs).encode('utf-8')
-        _send(handler, 200, 'text/html; charset=utf-8', b'' if method == 'HEAD' else html)
+        _send_json(handler, 200, {'success': True, 'data': recs})
         return
 
     if bare == '/gw-admin/policy':

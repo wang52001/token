@@ -157,7 +157,7 @@ for m, p in [
     ('GET', '/console/midjourney'), ('GET', '/console/task'),
     ('GET', '/system-settings'), ('GET', '/admin'),
     ('GET', '/gw-admin'), ('GET', '/gw-admin/console'), ('GET', '/gw-admin/policy'),
-    ('GET', '/gw-admin/conversations'), ('GET', '/__conversations'),
+    ('GET', '/gw-admin/sessions'), ('GET', '/gw-admin/conversations'), ('GET', '/__conversations'),
     # 已收口的未开通接口（MJ / 在线支付 / 订阅支付）在用户端一律 404
     ('GET', '/api/mj/self'), ('POST', '/api/user/pay'), ('POST', '/api/user/stripe/pay'),
     ('POST', '/api/subscription/epay/pay'), ('POST', '/api/user/checkin'),

@@ -66,7 +66,7 @@ _SNIPPET = (
     'var cards=document.querySelectorAll("[class*=semi-card]");'
     'for(var i=0;i<cards.length;i++){var ct=(cards[i].textContent||"").replace(/\\s/g,"");'
     'if(/邀请|返利|推广|签到|Passkey|通行密钥|第三方登录|OAuth|GitHub|LinuxDO|Telegram|WeChat/i.test(ct)'
-    '&&!/密码|Password|邮箱|Email|基本信息|账号/i.test(ct)){hide(cards[i])}}'
+    '&&!/密码|Password|邮箱|Email|基本信息|账号|登录会话|会话|Session/i.test(ct)){hide(cards[i])}}'
     '}'
     'function run(){'
     'if(redirectDead())return;'
