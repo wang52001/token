@@ -10,7 +10,7 @@
 
 from http.server import BaseHTTPRequestHandler
 
-from . import codex_setup, permissions, services
+from . import codex_setup, pay_gateway, permissions, services
 
 
 class UserSideHandler(BaseHTTPRequestHandler):
@@ -25,6 +25,9 @@ class UserSideHandler(BaseHTTPRequestHandler):
             return
         length = int(self.headers.get('Content-Length') or 0)
         body = self.rfile.read(length) if length else None
+        if pay_gateway.is_pay_path(bare):
+            pay_gateway.handle(self, self.command, self.path, body)
+            return
         kind, _ = permissions.resolve(self.command, self.path)
         if kind is None:
             services.send_json(self, 404, {'message': 'Not Found'})

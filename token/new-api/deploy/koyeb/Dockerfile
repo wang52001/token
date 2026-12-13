@@ -4,7 +4,7 @@
 FROM calciumion/new-api:v1.0.0-rc.35
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 \
+    && apt-get install -y --no-install-recommends python3 python3-cryptography python3-qrcode \
     && rm -rf /var/lib/apt/lists/*
 
 COPY gateway /opt/gateway

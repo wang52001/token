@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 import config
 import conversation_store
+import payment_store
 import policy_store
 
 GW_ADMIN_PREFIX = '/gw-admin/'
@@ -122,6 +123,7 @@ def build_policy_view():
 
 _SVG_ICONS = {
     'sliders': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg>',
+    'card': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>',
     'monitor': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
     'chat': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg>',
     'flask': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></svg>',
@@ -140,6 +142,7 @@ _SVG_ICONS = {
 _SIDEBAR_GROUPS = [
     ('网关', [
         ('console', '/gw-admin/console', '路由与费率', 'sliders'),
+        ('payment', '/gw-admin/payment', '支付配置', 'card'),
         ('sessions', '/gw-admin/sessions', '登录会话', 'monitor'),
         ('conversations', '/gw-admin/conversations', '对话记录', 'chat'),
     ]),
@@ -241,10 +244,14 @@ _SHARED_CSS = r"""
   .btn.sm{height:28px;padding:0 10px;font-size:12px}
   .btn:disabled{opacity:.45;cursor:not-allowed}
 
-  input[type=text],input[type=number],select{
+  input[type=text],input[type=number],select,textarea{
     height:32px;background:var(--input);color:var(--fg);border:1px solid var(--border-strong);
     border-radius:6px;padding:0 9px;font-size:13px;outline:none;transition:border-color .15s}
-  input[type=text]:focus,input[type=number]:focus,select:focus{border-color:#3b82f6}
+  textarea{height:auto;padding:8px 10px;width:100%;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;resize:vertical}
+  input[type=text]:focus,input[type=number]:focus,select:focus,textarea:focus{border-color:#3b82f6}
+  .fld{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
+  .fld input[type=text],.fld input[type=number]{width:100%}
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
   input[type=checkbox]{accent-color:var(--pri);cursor:pointer}
 
   .num-box{display:inline-flex;align-items:center;background:var(--input);
@@ -1112,7 +1119,286 @@ $('btnReload').addEventListener('click', load);
 load();
 """
 
+# ── 页面 4：/gw-admin/payment（支付宝当面付 + USDT 多链直收配置与订单补单）──
+
+_PAYMENT_MAIN = r"""
+<div class="page-hd">
+  <div>
+    <h1>支付配置与订单</h1>
+    <div class="page-sub">零抽成直收引擎 · 支持 USDT 多链链上监听自动入账（无需私钥）+ 支付宝当面付官方回调，一键同步到 new-api</div>
+  </div>
+  <div class="row">
+    <button class="btn" id="btnReloadPay">刷新</button>
+    <button class="btn pri" id="btnSavePay">保存配置</button>
+    <button class="btn warn" id="btnSyncNewApi">一键同步到 new-api</button>
+    <button class="btn" id="btnCopyEnv">复制 Render 环境变量</button>
+  </div>
+</div>
+<div id="msg" class="msg"></div>
+
+<div class="card">
+  <div class="card-hd">
+    <h2>1. 虚拟货币 USDT 多链直收（0 抽成 · 免私钥）</h2>
+    <label class="row" style="font-size:13px;cursor:pointer"><input type="checkbox" id="u_enabled"> 启用 USDT 在线充值</label>
+  </div>
+  <div class="tiny" style="margin:0 0 12px">
+    仅填写你的<b>公开收款地址</b>（绝不要填私钥），填哪条链就开放哪条链，客户在收银台可自由切换。系统自动为每笔订单分配唯一小数尾数（如 <code>10.01 USDT</code>），后台只读监听链上到账并自动回调 <code>new-api</code> 加余额。建议填个人链上钱包（如 OKX Web3 / Trust / TronLink），攒够再统一转进 Gate。
+  </div>
+  <div class="grid2">
+    <label class="fld"><span>TRC20 (波场 TRON) 收款地址（T 开头）</span><input type="text" id="u_trc20" placeholder="T...（留空则不开放该链）"></label>
+    <label class="fld"><span>BEP20 (BNB Smart Chain) 收款地址（0x 开头）</span><input type="text" id="u_bsc" placeholder="0x...（留空则不开放该链）"></label>
+    <label class="fld"><span>Polygon (PoS) 收款地址（0x 开头，Gas 极低）</span><input type="text" id="u_polygon" placeholder="0x...（留空则不开放该链）"></label>
+    <label class="fld"><span>Arbitrum One 收款地址（0x 开头，Gas 极低）</span><input type="text" id="u_arbitrum" placeholder="0x...（留空则不开放该链）"></label>
+    <label class="fld"><span>1 USDT 折合订单金额（与 new-api Price 汇率一致，默认 7.3）</span><input type="number" step="0.01" id="u_rate" value="7.3"></label>
+    <label class="fld"><span>TronGrid API Key（可选，留空也可免费监听 TRC20）</span><input type="text" id="u_tronkey" placeholder="可选：高并发时填写可提高 TronGrid 限额"></label>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-hd">
+    <h2>2. 支付宝当面付（官方直连 · 个人免执照可申请）</h2>
+    <label class="row" style="font-size:13px;cursor:pointer"><input type="checkbox" id="a_enabled"> 启用支付宝在线充值</label>
+  </div>
+  <div class="tiny" style="margin:0 0 12px">
+    在支付宝开放平台签约「当面付」后填入下方 3 项参数（支持裸 Base64 或完整 PEM）。异步回调地址：<code id="aNotifyUrl" class="mono"></code>
+  </div>
+  <div class="grid2">
+    <label class="fld"><span>支付宝应用 APPID</span><input type="text" id="a_appid" placeholder="例如：2021004123456789"></label>
+    <label class="fld"><span>支付宝网关地址（默认正式环境）</span><input type="text" id="a_gateway" value="https://openapi.alipay.com/gateway.do"></label>
+    <label class="fld"><span>应用私钥 RSA2（<span id="aPkHint">未配置</span>；留空则保持原私钥不变）</span><textarea id="a_priv" rows="3" placeholder="粘贴应用私钥（留空不覆盖已有私钥）"></textarea></label>
+    <label class="fld"><span>支付宝公钥 RSA2（注意是「支付宝公钥」而非应用公钥）</span><textarea id="a_pub" rows="3" placeholder="粘贴支付宝公钥（用于回调验签）"></textarea></label>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-hd"><h2>3. 内部易支付（EPay）通信参数</h2></div>
+  <div class="grid2">
+    <label class="fld"><span>内置 EPay 网关地址（同步到 new-api PayAddress）</span><input type="text" id="e_addr" readonly></label>
+    <label class="fld"><span>商户 ID (EpayId)</span><input type="text" id="e_pid" value="1001"></label>
+    <label class="fld"><span>通信密钥 (EpayKey，点击上方「一键同步到 new-api」自动对齐)</span><input type="text" id="e_key"></label>
+    <label class="fld"><span>订单有效期（分钟，5–120）</span><input type="number" id="e_exp" value="20"></label>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-hd">
+    <h2>4. 收银台实时订单流水与手动补单</h2>
+    <button class="btn sm" id="btnReloadOrders">刷新订单</button>
+  </div>
+  <div class="tbl-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>订单号</th>
+          <th>支付方式</th>
+          <th>订单金额</th>
+          <th>USDT 精确额 / 网络</th>
+          <th>状态</th>
+          <th>链上 TX / 支付宝单号</th>
+          <th>创建时间</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="ordRows"><tr><td colspan="8" class="empty">加载中…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+"""
+
+_PAYMENT_JS = r"""
+let PAY_CFG = null;
+function fmtTs(ts){
+  if(!ts) return '-';
+  const d = new Date(Number(ts) * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function fillPayCfg(c){
+  PAY_CFG = c;
+  $('e_addr').value = c.pay_address || '';
+  $('e_pid').value = c.epay_pid || '1001';
+  $('e_key').value = c.epay_key || '';
+  $('e_exp').value = c.order_expire_minutes || 20;
+  $('aNotifyUrl').textContent = c.alipay_notify_url || '';
+  $('a_enabled').checked = !!(c.alipay && c.alipay.enabled);
+  $('a_appid').value = (c.alipay && c.alipay.app_id) || '';
+  $('a_gateway').value = (c.alipay && c.alipay.gateway_url) || 'https://openapi.alipay.com/gateway.do';
+  $('a_pub').value = (c.alipay && c.alipay.public_key) || '';
+  $('a_priv').value = '';
+  $('aPkHint').textContent = (c.alipay && c.alipay.has_private_key) ? c.alipay.private_key_hint : '未配置';
+  $('u_enabled').checked = !!(c.usdt && c.usdt.enabled);
+  $('u_rate').value = (c.usdt && c.usdt.usdt_cny_rate) || 7.3;
+  $('u_tronkey').value = (c.usdt && c.usdt.trongrid_api_key) || '';
+  const addrs = (c.usdt && c.usdt.addresses) || {};
+  $('u_trc20').value = addrs.trc20 || '';
+  $('u_bsc').value = addrs.bsc || '';
+  $('u_polygon').value = addrs.polygon || '';
+  $('u_arbitrum').value = addrs.arbitrum || '';
+}
+function collectPayPayload(){
+  return {
+    epay_pid: $('e_pid').value.trim() || '1001',
+    epay_key: $('e_key').value.trim(),
+    order_expire_minutes: parseInt($('e_exp').value, 10) || 20,
+    alipay: {
+      enabled: $('a_enabled').checked,
+      app_id: $('a_appid').value.trim(),
+      gateway_url: $('a_gateway').value.trim(),
+      public_key: $('a_pub').value.trim(),
+      private_key: $('a_priv').value.trim(),
+    },
+    usdt: {
+      enabled: $('u_enabled').checked,
+      usdt_cny_rate: parseFloat($('u_rate').value) || 7.3,
+      trongrid_api_key: $('u_tronkey').value.trim(),
+      addresses: {
+        trc20: $('u_trc20').value.trim(),
+        bsc: $('u_bsc').value.trim(),
+        polygon: $('u_polygon').value.trim(),
+        arbitrum: $('u_arbitrum').value.trim(),
+      },
+    },
+  };
+}
+async function loadPayCfg(){
+  try{
+    const res = await authFetch('/gw-admin/payment/config');
+    const j = await res.json();
+    if(!res.ok || !j.success){
+      showMsg((j && j.message) || '加载失败（请先登录管理端）', false, res.status === 401);
+      return;
+    }
+    fillPayCfg(j.data);
+  }catch(e){ showMsg('加载支付配置异常：' + e, false); }
+}
+async function loadOrders(){
+  try{
+    const res = await authFetch('/gw-admin/payment/orders');
+    const j = await res.json();
+    if(!res.ok || !j.success){ return; }
+    const list = j.data || [];
+    const tb = $('ordRows');
+    if(!list.length){
+      tb.innerHTML = '<tr><td colspan="8" class="empty">暂无支付订单</td></tr>';
+      return;
+    }
+    tb.innerHTML = list.map(o => {
+      const stCls = o.status === 'paid' ? 'b-cur' : (o.status === 'expired' ? 'b-oth' : 'b-anthropic');
+      const stTxt = o.status === 'paid' ? '已到账' : (o.status === 'expired' ? '已过期' : '待支付');
+      const usdtInfo = o.type === 'usdt' ? `<span class="mono">${esc(o.usdt_amount)} USDT</span><div class="tiny">${esc((o.usdt_network || '').toUpperCase())}</div>` : '-';
+      const txShort = o.tx_hash ? (o.tx_hash.length > 18 ? o.tx_hash.slice(0, 10) + '…' + o.tx_hash.slice(-6) : o.tx_hash) : '-';
+      const act = o.status === 'paid'
+        ? '<span class="tiny">已完成</span>'
+        : `<button class="btn sm warn" data-confirm="${esc(o.out_trade_no)}">手动补单</button>`;
+      return `<tr>
+        <td class="mono">${esc(o.out_trade_no)}</td>
+        <td><span class="badge ${o.type==='usdt'?'b-google':'b-openai'}">${o.type==='usdt'?'USDT':'支付宝'}</span></td>
+        <td class="mono">¥${esc(o.money)}</td>
+        <td>${usdtInfo}</td>
+        <td><span class="badge ${stCls}">${stTxt}</span></td>
+        <td class="mono" title="${esc(o.tx_hash || '')}">${esc(txShort)}</td>
+        <td class="mono">${esc(fmtTs(o.created_at))}</td>
+        <td>${act}</td>
+      </tr>`;
+    }).join('');
+    tb.querySelectorAll('button[data-confirm]').forEach(btn => {
+      btn.addEventListener('click', () => confirmOrder(btn.dataset.confirm));
+    });
+  }catch(_){}
+}
+async function confirmOrder(oid){
+  if(!confirm(`确认已收到订单 ${oid} 的款项，并立即回调 new-api 给用户加余额吗？`)) return;
+  try{
+    const res = await authFetch('/gw-admin/payment/orders/' + encodeURIComponent(oid) + '/confirm', {method:'POST'});
+    const j = await res.json();
+    showMsg((j && j.message) || '操作完成', !!(res.ok && j && j.success));
+    await loadOrders();
+  }catch(e){ showMsg('补单异常：' + e, false); }
+}
+async function savePayCfg(){
+  $('btnSavePay').disabled = true;
+  try{
+    const res = await authFetch('/gw-admin/payment/config', {
+      method:'PUT', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(collectPayPayload()),
+    });
+    const j = await res.json();
+    if(!res.ok || !j.success){
+      showMsg((j && j.message) || '保存失败', false, res.status === 401);
+      return false;
+    }
+    fillPayCfg(j.data);
+    showMsg('支付配置已保存并立即热生效！如需同步给用户端显示，请点击「一键同步到 new-api」。', true);
+    return true;
+  }catch(e){ showMsg('保存异常：' + e, false); return false; }
+  finally{ $('btnSavePay').disabled = false; }
+}
+async function syncNewApiPay(){
+  $('btnSyncNewApi').disabled = true;
+  try{
+    const ok = await savePayCfg();
+    if(!ok || !PAY_CFG) return;
+    const methods = [];
+    if(PAY_CFG.alipay && PAY_CFG.alipay.enabled){
+      methods.push({icon:'SiAlipay', name:'支付宝', type:'alipay'});
+    }
+    if(PAY_CFG.usdt && PAY_CFG.usdt.enabled && (PAY_CFG.active_usdt_networks || []).length > 0){
+      methods.push({icon:'SiTether', name:'USDT (虚拟货币)', type:'usdt'});
+    }
+    const pairs = [
+      ['PayAddress', PAY_CFG.pay_address],
+      ['EpayId', PAY_CFG.epay_pid],
+      ['EpayKey', PAY_CFG.epay_key],
+      ['PayMethods', JSON.stringify(methods)],
+    ];
+    for(const [k, v] of pairs){
+      const r = await authFetch('/api/option/', {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({key: k, value: String(v)}),
+      }).then(x => x.json());
+      if(!r || !r.success){
+        showMsg(`同步 ${k} 到 new-api 失败：` + JSON.stringify(r), false);
+        return;
+      }
+    }
+    showMsg(`已成功同步支付通道（${methods.map(m => m.name).join(' + ') || '未启用通道'}）到 new-api，用户端钱包页已可立即下单！`, true);
+  }catch(e){ showMsg('同步异常：' + e, false); }
+  finally{ $('btnSyncNewApi').disabled = false; }
+}
+function copyRenderEnv(){
+  const p = collectPayPayload();
+  const lines = [
+    `EPAY_PID=${p.epay_pid}`,
+    `EPAY_KEY=${p.epay_key}`,
+    `PAY_EXPIRE_MINUTES=${p.order_expire_minutes}`,
+    `USDT_ENABLED=${p.usdt.enabled ? 'true' : 'false'}`,
+    `USDT_CNY_RATE=${p.usdt.usdt_cny_rate}`,
+    `USDT_TRC20_ADDRESS=${p.usdt.addresses.trc20}`,
+    `USDT_BSC_ADDRESS=${p.usdt.addresses.bsc}`,
+    `USDT_POLYGON_ADDRESS=${p.usdt.addresses.polygon}`,
+    `USDT_ARBITRUM_ADDRESS=${p.usdt.addresses.arbitrum}`,
+    p.usdt.trongrid_api_key ? `TRONGRID_API_KEY=${p.usdt.trongrid_api_key}` : '',
+    `ALIPAY_ENABLED=${p.alipay.enabled ? 'true' : 'false'}`,
+    `ALIPAY_APP_ID=${p.alipay.app_id}`,
+    `ALIPAY_PUBLIC_KEY=${p.alipay.public_key.replace(/\r?\n/g, '\\n')}`,
+    p.alipay.private_key ? `ALIPAY_PRIVATE_KEY=${p.alipay.private_key.replace(/\r?\n/g, '\\n')}` : '# ALIPAY_PRIVATE_KEY=<粘贴你的应用私钥>',
+  ].filter(Boolean).join('\n');
+  navigator.clipboard.writeText(lines).then(
+    () => showMsg('已复制 Render 环境变量模板，粘贴到 Render 后台 Environment 即可防止重启丢配置！', true),
+    () => showMsg('复制失败，请手动保存配置', false)
+  );
+}
+$('btnReloadPay').addEventListener('click', () => { loadPayCfg(); loadOrders(); });
+$('btnReloadOrders').addEventListener('click', loadOrders);
+$('btnSavePay').addEventListener('click', savePayCfg);
+$('btnSyncNewApi').addEventListener('click', syncNewApiPay);
+$('btnCopyEnv').addEventListener('click', copyRenderEnv);
+loadPayCfg();
+loadOrders();
+"""
+
 _CONSOLE_HTML = _build_page('路由与费率', 'console', _CONSOLE_MAIN, _CONSOLE_JS)
+_PAYMENT_HTML = _build_page('支付配置', 'payment', _PAYMENT_MAIN, _PAYMENT_JS)
 _SESSIONS_HTML = _build_page('登录会话', 'sessions', _SESSIONS_MAIN, _SESSIONS_JS)
 _CONVERSATIONS_HTML = _build_page('对话记录', 'conversations', _CONVERSATIONS_MAIN, _CONVERSATIONS_JS)
 
@@ -1128,6 +1414,56 @@ def handle(handler, method, path, body, headers):
     if bare == '/gw-admin/sessions' and method in ('GET', 'HEAD'):
         _send(handler, 200, 'text/html; charset=utf-8',
               b'' if method == 'HEAD' else _SESSIONS_HTML)
+        return
+
+    if bare == '/gw-admin/payment' and method in ('GET', 'HEAD'):
+        _send(handler, 200, 'text/html; charset=utf-8',
+              b'' if method == 'HEAD' else _PAYMENT_HTML)
+        return
+
+    if bare == '/gw-admin/payment/config':
+        ok, st, msg = verify_admin(headers)
+        if not ok:
+            _send_json(handler, st, {'success': False, 'message': msg})
+            return
+        if method == 'GET':
+            _send_json(handler, 200, {'success': True, 'data': payment_store.admin_config_view()})
+            return
+        if method in ('PUT', 'POST'):
+            try:
+                payload = json.loads(body or b'{}')
+            except Exception as e:
+                _send_json(handler, 400, {'success': False, 'message': f'JSON 格式错误: {e}'})
+                return
+            payment_store.save_config(payload)
+            _send_json(handler, 200, {'success': True, 'data': payment_store.admin_config_view()})
+            return
+        _send_json(handler, 405, {'success': False, 'message': 'Method Not Allowed'})
+        return
+
+    if bare == '/gw-admin/payment/orders':
+        ok, st, msg = verify_admin(headers)
+        if not ok:
+            _send_json(handler, st, {'success': False, 'message': msg})
+            return
+        if method == 'GET':
+            _send_json(handler, 200, {'success': True, 'data': payment_store.list_orders(100)})
+            return
+        _send_json(handler, 405, {'success': False, 'message': 'Method Not Allowed'})
+        return
+
+    if bare.startswith('/gw-admin/payment/orders/') and bare.endswith('/confirm'):
+        ok, st, msg = verify_admin(headers)
+        if not ok:
+            _send_json(handler, st, {'success': False, 'message': msg})
+            return
+        if method != 'POST':
+            _send_json(handler, 405, {'success': False, 'message': 'Method Not Allowed'})
+            return
+        from urllib.parse import unquote
+        oid = unquote(bare[len('/gw-admin/payment/orders/'):-len('/confirm')])
+        paid_ok, detail, ord_obj = payment_store.mark_order_paid(oid, manual=True)
+        _send_json(handler, 200 if paid_ok else 400, {'success': paid_ok, 'message': detail, 'data': ord_obj})
         return
 
     if bare == '/gw-admin/conversations':

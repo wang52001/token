@@ -160,9 +160,10 @@ for m, p in [
     ('GET', '/usage-logs/drawing'), ('GET', '/usage-logs/task'), ('GET', '/usage-logs/audit'),
     ('GET', '/system-settings'), ('GET', '/admin'),
     ('GET', '/gw-admin'), ('GET', '/gw-admin/console'), ('GET', '/gw-admin/policy'),
+    ('GET', '/gw-admin/payment'), ('GET', '/gw-admin/payment/config'), ('GET', '/gw-admin/payment/orders'),
     ('GET', '/gw-admin/sessions'), ('GET', '/gw-admin/conversations'), ('GET', '/__conversations'),
-    # 已收口的未开通接口（MJ / 在线支付 / 订阅支付）在用户端一律 404
-    ('GET', '/api/mj/self'), ('POST', '/api/user/pay'), ('POST', '/api/user/stripe/pay'),
+    # 已收口的未开通接口（MJ / Stripe / 订阅支付）在用户端一律 404；EPay 在线充值已放开用于支付宝+USDT
+    ('GET', '/api/mj/self'), ('POST', '/api/user/stripe/pay'),
     ('POST', '/api/subscription/epay/pay'), ('POST', '/api/user/checkin'),
     ('POST', '/api/user/aff_transfer'),
 ]:
@@ -466,6 +467,14 @@ check('codex', 'config.toml 含 responses 与 catalog',
 _wb_m = _cs.build_workbuddy_models()
 check('codex', 'WorkBuddy models.json 含全部 16 模型且 name==id',
       len(_wb_m) == 16 and all(m['id'] == m['name'] and m['supportsToolCall'] is True for m in _wb_m), True)
+# 用户端 EPay 在线充值接口已开放（支付宝+USDT）
+for _pm, _pp in [('POST', '/api/user/pay'), ('POST', '/api/user/amount'), ('GET', '/api/user/epay/notify')]:
+    check('user', f'allow epay {_pm} {_pp}', up.resolve(_pm, _pp)[0], 'api')
+import payment_store as _ps
+_ep = {'pid': '1001', 'type': 'usdt', 'out_trade_no': 'USR123', 'money': '73.00'}
+_ep['sign'] = _ps.epay_sign(_ep, 'secret-key')
+check('pay', 'EPay MD5 验签通过', _ps.epay_verify(_ep, 'secret-key'), True)
+check('pay', 'EPay MD5 篡改金额拦截', _ps.epay_verify(dict(_ep, money='0.01'), 'secret-key'), False)
 
 _dash_in = _json.dumps({
     'data': [

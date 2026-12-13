@@ -45,6 +45,14 @@ RUNTIME_POLICY_FILE = os.environ.get(
     'RUNTIME_POLICY_FILE',
     os.path.join(os.path.dirname(os.path.abspath(__file__)), 'runtime_policy.json'))
 
+# ── 支付配置与订单存储（支付宝当面付 + USDT 多链直收，user_side / admin_side 共享纯数据）──
+PAYMENT_CONFIG_FILE = os.environ.get(
+    'PAYMENT_CONFIG_FILE',
+    os.path.join(os.path.dirname(USER_LOG_FILE), 'payment_config.json'))
+PAYMENT_ORDERS_FILE = os.environ.get(
+    'PAYMENT_ORDERS_FILE',
+    os.path.join(os.path.dirname(USER_LOG_FILE), 'payment_orders.json'))
+
 # ── 各端对外"官网地址"（钉进 /api/status 的 server_address）────────────
 # 前端 CC Switch / Cherry Studio 等导入入口读取该值生成：
 #   官网地址 = server_address，API 端点 = server_address + "/v1"（Codex）。

@@ -86,7 +86,10 @@ API_USER_ACTIONS = {
     ('GET', 'aff'),             # 个人页挂载只读（防 SPA 报错弹窗）；写操作已封
     ('GET', 'topup/info'),      # 钱包页挂载只读
     ('GET', 'topup/self'),      # 兑换记录只读
-    ('POST', 'topup'),          # 兑换码兑换（核心收款入口）
+    ('POST', 'topup'),          # 兑换码兑换
+    ('POST', 'amount'),         # 在线充值算价（支付宝 / USDT）
+    ('POST', 'pay'),            # 在线充值下单（EPay 网关：支付宝当面付 + USDT）
+    ('GET', 'epay/notify'),     # EPay 异步回调（含上游 MD5 验签）
     ('PUT', 'setting'),
     ('GET', '2fa/status'),      # 个人页挂载只读
     ('GET', 'checkin'),         # 个人页挂载只读

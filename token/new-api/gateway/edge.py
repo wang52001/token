@@ -36,6 +36,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import config  # noqa: F401  （两端 services 导入时读取同一配置）
+import payment_store
 from user_side.controllers import UserSideHandler
 from admin_side.controllers import AdminSideHandler
 
@@ -170,6 +171,7 @@ class EdgeHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    payment_store.start_watcher()
     threading.Thread(target=_refresh_status_loop, daemon=True,
                      name='status-cache').start()
 
