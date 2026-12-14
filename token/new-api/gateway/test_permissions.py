@@ -54,6 +54,7 @@ for m, p in [
     ('DELETE', '/api/user/sessions/abc123'),
     ('GET', '/api/user/passkey'),
     ('GET', '/api/user/checkin'), ('GET', '/api/user/aff'),
+    ('POST', '/api/user/aff_transfer'),
     ('GET', '/api/user/topup/info'),
     ('GET', '/api/user/topup/self'), ('POST', '/api/user/topup'),
     ('PUT', '/api/user/setting'), ('GET', '/api/user/2fa/status'),
@@ -69,9 +70,8 @@ for m, p in [
     ('GET', '/api/token/search'), ('POST', '/api/token/batch'),
     ('GET', '/api/log/self'), ('GET', '/api/log/self/stat'),
     ('GET', '/api/log/self/search'), ('GET', '/api/log/token'),
-    ('GET', '/api/audit/self'), ('GET', '/api/data/self'),
+    ('GET', '/api/data/self'),
     ('GET', '/api/data/flow/self'),
-    ('GET', '/api/task/self'), ('GET', '/api/task/abc/artifacts'),
     ('GET', '/api/usage/token'), ('GET', '/api/oauth/github'),
     ('GET', '/api/oauth/linuxdo'),
     # 钱包页挂载只读（防前端报错弹窗；写操作/支付下单均已收口为 404）
@@ -162,10 +162,10 @@ for m, p in [
     ('GET', '/gw-admin'), ('GET', '/gw-admin/console'), ('GET', '/gw-admin/policy'),
     ('GET', '/gw-admin/payment'), ('GET', '/gw-admin/payment/config'), ('GET', '/gw-admin/payment/orders'),
     ('GET', '/gw-admin/sessions'), ('GET', '/gw-admin/conversations'), ('GET', '/__conversations'),
-    # 已收口的未开通接口（MJ / Stripe / 订阅支付）在用户端一律 404；EPay 在线充值已放开用于支付宝+USDT
+    # 已收口的未开通接口（MJ / Stripe / 订阅支付 / 审计与任务日志）在用户端一律 404；EPay 与邀请划转已放开
     ('GET', '/api/mj/self'), ('POST', '/api/user/stripe/pay'),
     ('POST', '/api/subscription/epay/pay'), ('POST', '/api/user/checkin'),
-    ('POST', '/api/user/aff_transfer'),
+    ('GET', '/api/audit/self'), ('GET', '/api/task/self'), ('GET', '/api/task/abc/artifacts'),
 ]:
     check('user', f'{m} {p}', up.resolve(m, p)[0], None)
 

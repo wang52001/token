@@ -13,7 +13,7 @@ new-api 前端是编译产物，改不了源码，因此“精简用户体验”
      - 直接访问 /models 平滑跳转 /pricing；访问 /about、/docs、/rankings、/chat2link 等跳转 /dashboard。
   4. 页面内部噪音净化：
      - 钱包页（/wallet、/console/topup）：隐藏未开通的在线充值/订阅套餐模块，聚焦兑换码充值
-     - 个人页（/profile、/security、/console/personal）：保留基本信息/密码/登录会话，隐藏邀请返利/签到/Passkey/第三方绑定
+     - 个人页（/profile、/security、/console/personal）：保留基本信息/密码/登录会话/邀请返利，隐藏签到/Passkey/第三方绑定
 
 注入内容仅作用于用户端入口；管理端有自己的 ui.py（两端互不引用）。
 """
@@ -80,7 +80,7 @@ _SNIPPET = (
     '[data-slot="sidebar-menu-item"]:has(a[href="/chat2link"]){display:none!important;}'
     '</style>'
     '<script>(function(){if(window.__gwUserSimplify)return;window.__gwUserSimplify=1;'
-    'var KEEP=["/","/dashboard","/playground","/keys","/connect","/codex","/wallet","/usage-logs","/usage-logs/common","/pricing","/profile","/security",'
+    'var KEEP=["/","/dashboard","/playground","/keys","/connect","/codex","/wallet","/usage-logs","/usage-logs/common","/pricing","/profile","/security","/aff","/referral",'
     '"/console","/console/playground","/console/token","/console/topup","/console/log","/console/personal"];'
     'function norm(h){h=(h||"").split("?")[0].split("#")[0];'
     'if(h.length>1)h=h.replace(/\\/+$/,"");return h}'
@@ -112,8 +112,8 @@ _SNIPPET = (
     'if(p!=="/profile"&&p!=="/security"&&p!=="/console/personal")return;'
     'var cards=document.querySelectorAll("[data-slot=card],[class*=semi-card]");'
     'for(var i=0;i<cards.length;i++){var ct=(cards[i].textContent||"").replace(/\\s/g,"");'
-    'if(/邀请|返利|推广|签到|Passkey|通行密钥|第三方登录|OAuth|GitHub|LinuxDO|Telegram|WeChat/i.test(ct)'
-    '&&!/密码|Password|邮箱|Email|基本信息|账号|登录会话|会话|Session|设备/i.test(ct)){hide(cards[i])}}'
+    'if(/签到|Passkey|通行密钥|第三方登录|OAuth|GitHub|LinuxDO|Telegram|WeChat/i.test(ct)'
+    '&&!/密码|Password|邮箱|Email|基本信息|账号|登录会话|会话|Session|设备|邀请|返利|推广|Aff/i.test(ct)){hide(cards[i])}}'
     '}'
     'function injectCodexEntry(){'
     'var p=norm(location.pathname);'

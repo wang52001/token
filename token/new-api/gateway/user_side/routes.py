@@ -83,7 +83,8 @@ API_USER_ACTIONS = {
     ('POST', 'passkey/register/finish'),
     ('POST', 'passkey/verify/begin'),
     ('POST', 'passkey/verify/finish'),
-    ('GET', 'aff'),             # 个人页挂载只读（防 SPA 报错弹窗）；写操作已封
+    ('GET', 'aff'),             # 个人页/钱包页读取邀请码
+    ('POST', 'aff_transfer'),   # 邀请返利一键划转至可用余额
     ('GET', 'topup/info'),      # 钱包页挂载只读
     ('GET', 'topup/self'),      # 兑换记录只读
     ('POST', 'topup'),          # 兑换码兑换
