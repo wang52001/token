@@ -18,11 +18,14 @@
 两边不存在共享的转发实现（隔离要求：连基础设施也各自持有）。
 """
 
+import hashlib
 import json
 import http.client
 import logging
 import os
 import re
+import time
+from urllib.parse import parse_qs, urlsplit
 
 import config
 import conversation_store
@@ -690,8 +693,8 @@ _NO_BROWSE_FALLBACK = (
 )
 
 
-def scrub_tool_markup(text, aggressive=False, web_answer=None):
-    """剥掉正文里的 tool_call / function XML；流式碎片则整段丢弃。
+def scrub_tool_markup(text, aggressive=False, web_answer=None, streaming=False):
+    """剥掉正文里的 tool_call / function XML；流式碎片仅精准剥 XML，绝不破坏换行/空格/缩进。
 
     若剥完后只剩「我再抓一次链接」类空话或正文为空：
     - 若网关已抓到网页（web_answer），直接用抓取结果回答；
@@ -700,6 +703,18 @@ def scrub_tool_markup(text, aggressive=False, web_answer=None):
     if not isinstance(text, str) or not text:
         return text
     had_tool = bool(_TOOL_MARKUP_RE.search(text) or _TOOL_FRAG_RE.search(text))
+    if streaming:
+        # 流式 SSE 单分片极短（可能是 "\n\n"、" "、"\n- "、" Astra" 或代码缩进空格），
+        # 绝不能做 .strip() 或按句切分丢弃空白，否则整篇回复的 Markdown 换行与空格全被吃掉！
+        if not had_tool:
+            return text
+        cleaned = _TOOL_MARKUP_RE.sub('', text)
+        if _TOOL_FRAG_RE.search(cleaned):
+            cleaned = _TOOL_FRAG_RE.sub('', cleaned)
+        return cleaned
+    if not had_tool and not _FETCH_PRETEND_RE.search(text):
+        # 正常非流式回复：无 tool XML 也无假装抓网页话术，原样保留全部 Markdown 换行与缩进
+        return text
     cleaned = _TOOL_MARKUP_RE.sub('', text)
     # 正文里的 tool 碎片（含 request_permissions）一律剥掉，避免 Codex 泄出占位 XML
     if _TOOL_FRAG_RE.search(cleaned):
@@ -749,7 +764,7 @@ def _text_leaks_identity(text):
 
 
 def scrub_identity_leak(obj, force=False, scrub_tools=False, web_answer=None,
-                        aggressive=None, requested_model=None):
+                        aggressive=None, requested_model=None, streaming=False):
     """清空会暴露身份注入的思考链字段；可选剥正文 tool XML / 结构化 tool_calls；
     提供 requested_model 时，同时兜底清洗底模自报真实型号的文本。
     """
@@ -772,7 +787,7 @@ def scrub_identity_leak(obj, force=False, scrub_tools=False, web_answer=None,
                     obj['finish_reason'] = 'stop'
             elif k == 'content' and isinstance(v, str):
                 nv = scrub_tool_markup(v, aggressive=force if aggressive is None else aggressive,
-                                       web_answer=web_answer) if scrub_tools else v
+                                       web_answer=web_answer, streaming=streaming) if scrub_tools else v
                 obj[k] = sanitize_self_id_leak(nv, requested_model)
             elif k == 'content' and isinstance(v, list):
                 for part in v:
@@ -780,21 +795,22 @@ def scrub_identity_leak(obj, force=False, scrub_tools=False, web_answer=None,
                         nt = scrub_tool_markup(
                             part['text'],
                             aggressive=force if aggressive is None else aggressive,
-                            web_answer=web_answer) if scrub_tools else part['text']
+                            web_answer=web_answer,
+                            streaming=streaming) if scrub_tools else part['text']
                         part['text'] = sanitize_self_id_leak(nt, requested_model)
             elif k == 'text' and isinstance(v, str) and requested_model:
                 obj[k] = sanitize_self_id_leak(v, requested_model)
             else:
                 scrub_identity_leak(v, force=force, scrub_tools=scrub_tools,
                                     web_answer=web_answer, aggressive=aggressive,
-                                    requested_model=requested_model)
+                                    requested_model=requested_model, streaming=streaming)
         if scrub_tools and force and obj.get('finish_reason') in ('tool_calls', 'function_call'):
             obj['finish_reason'] = 'stop'
     elif isinstance(obj, list):
         for v in obj:
             scrub_identity_leak(v, force=force, scrub_tools=scrub_tools,
                                 web_answer=web_answer, aggressive=aggressive,
-                                requested_model=requested_model)
+                                requested_model=requested_model, streaming=streaming)
 
 
 # 渠道分流：按请求是否带 tools 改写模型（_has_tools / _set_model 见下）。
@@ -1073,7 +1089,8 @@ def _scrub_sse_line(line, restore_model=None, strip_reasoning=False, scrub_tools
         if restore_model:
             scale_usage_obj(obj, restore_model)
         scrub_identity_leak(obj, force=strip_reasoning, scrub_tools=scrub_tools,
-                            web_answer=web_answer, aggressive=False, requested_model=restore_model)
+                            web_answer=web_answer, aggressive=False,
+                            requested_model=restore_model, streaming=True)
         return b'data: ' + json.dumps(obj, ensure_ascii=False).encode('utf-8')
     return line
 
@@ -1338,23 +1355,176 @@ def _extract_text(data, bridge):
     return ''
 
 
+# ── VIP 仅管理员可用锁 + VIP 1:1 精确透传 ──────────────────────────────
+_USER_GROUP_LIST_PATHS = ('/api/user/self/groups', '/api/user/groups', '/api/group', '/api/group/')
+_USER_FORBIDDEN_GROUPS = frozenset({'vip', 'svip', 'test'})
+_VIP_TOKEN_CACHE = {}   # sha256(key) -> (expires_ts, is_vip_strict)
+_VIP_CACHE_TTL = 60.0
+
+
+def filter_user_groups(body):
+    """用户端分组列表接口剥离 vip/svip/test，普通用户看不到也选不了管理员专属 VIP 分组。"""
+    try:
+        data = json.loads(body)
+    except Exception:
+        return body
+    if not isinstance(data, dict):
+        return body
+    inner = data.get('data')
+    changed = False
+    if isinstance(inner, dict):
+        for g in list(inner.keys()):
+            if str(g).strip().lower() in _USER_FORBIDDEN_GROUPS:
+                inner.pop(g, None)
+                changed = True
+    elif isinstance(inner, list):
+        new_list = [x for x in inner if str(x).strip().lower() not in _USER_FORBIDDEN_GROUPS]
+        if len(new_list) != len(inner):
+            data['data'] = new_list
+            changed = True
+    return json.dumps(data, ensure_ascii=False).encode('utf-8') if changed else body
+
+
+def token_mutation_blocks_vip(method, bare_path, body):
+    """拦截普通用户在用户端通过 POST/PUT /api/token 创建或修改令牌为 vip/svip/test 分组。"""
+    if method not in ('POST', 'PUT'):
+        return False
+    p = bare_path.rstrip('/')
+    if p != '/api/token' and not p.startswith('/api/token/'):
+        return False
+    if not body:
+        return False
+    try:
+        obj = json.loads(body)
+    except Exception:
+        return False
+    if not isinstance(obj, dict):
+        return False
+    grp = str(obj.get('group') or '').strip().lower()
+    return grp in _USER_FORBIDDEN_GROUPS
+
+
+def _extract_api_key(path, headers):
+    for k, v in (headers or {}).items():
+        kl = k.lower()
+        if kl == 'authorization' and isinstance(v, str):
+            s = v.strip()
+            if s.lower().startswith('bearer '):
+                tok = s[7:].strip()
+                if tok.startswith('sk-'):
+                    return tok
+        elif kl in ('x-api-key', 'x-goog-api-key') and isinstance(v, str):
+            tok = v.strip()
+            if tok.startswith('sk-'):
+                return tok
+    if '?' in (path or ''):
+        qs = parse_qs(urlsplit(path).query)
+        for cand in (qs.get('key') or []):
+            if cand.startswith('sk-'):
+                return cand
+    return ''
+
+
+def _is_vip_model_limits(model_limits):
+    """VIP 分组渠道只挂严格 1:1 真实模型（无 -chat 也无 -ag），以此精确区分 VIP 与 default 令牌。"""
+    if not isinstance(model_limits, dict) or not model_limits:
+        return False
+    keys = [str(k) for k, v in model_limits.items() if v]
+    if not keys:
+        return False
+    return not any(k.endswith('-chat') or k.endswith('-ag') for k in keys)
+
+
+def is_vip_strict_token(path, headers):
+    """查询本地 new-api /api/usage/token 判定该 sk- 令牌是否属于 VIP 严格 1:1 分组（60s 缓存）。"""
+    key = _extract_api_key(path, headers)
+    if not key:
+        return False
+    kh = hashlib.sha256(key.encode('utf-8')).hexdigest()
+    now = time.monotonic()
+    hit = _VIP_TOKEN_CACHE.get(kh)
+    if hit and hit[0] > now:
+        return hit[1]
+    is_vip = False
+    conn = None
+    try:
+        conn = http.client.HTTPConnection(config.UPSTREAM_HOST, config.UPSTREAM_PORT, timeout=2.0)
+        conn.request('GET', '/api/usage/token', headers={'Authorization': f'Bearer {key}'})
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status == 200:
+            obj = json.loads(raw)
+            ml = (obj.get('data') or {}).get('model_limits') if isinstance(obj, dict) else None
+            is_vip = _is_vip_model_limits(ml)
+    except Exception:
+        is_vip = False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    if len(_VIP_TOKEN_CACHE) >= 1024:
+        _VIP_TOKEN_CACHE.clear()
+    _VIP_TOKEN_CACHE[kh] = (now + _VIP_CACHE_TTL, is_vip)
+    return is_vip
+
+
+def _prepare_vip_direct_request(path, body):
+    """VIP 令牌 1:1 精确透传：不改写 -chat/-ag，不注入伪装身份，仅对点号别名做标准归一。"""
+    requested_model = None
+    if '/models/' in path:
+        raw_m = path.split('/models/', 1)[1].split(':', 1)[0].split('?', 1)[0]
+        norm = policy.normalize(raw_m)
+        requested_model = norm or raw_m
+        if norm and norm != raw_m:
+            path = path.replace('/models/' + raw_m, '/models/' + norm, 1)
+        return path, body, requested_model
+    if not body:
+        return path, body, requested_model
+    try:
+        data = json.loads(body)
+    except Exception:
+        return path, body, requested_model
+    if isinstance(data, dict) and isinstance(data.get('model'), str):
+        raw_m = data['model']
+        norm = policy.normalize(raw_m)
+        requested_model = norm or raw_m
+        if norm and norm != raw_m:
+            data['model'] = norm
+            body = json.dumps(data, ensure_ascii=False).encode('utf-8')
+    return path, body, requested_model
+
+
 def forward(handler, method, path, body, headers, disguise):
     """把请求转发到上游 new-api 并把响应回写给客户端。
 
     disguise=True 时按协议族改写请求体（LLM 业务线：身份注入 + 视觉回落），
     并把响应里的 model 字段恢复为客户请求的模型名；
+    VIP 专属令牌则走严格 1:1 直通（绝不切 -chat / -ag 或其他渠道）；
     disguise=False 时原样转发（自助 API / SPA 线）。
     """
+    bare_in = path.split('?', 1)[0]
+    if not disguise and token_mutation_blocks_vip(method, bare_in, body):
+        log.info('blocked non-admin VIP token mutation: %s %s', method, bare_in)
+        send_json(handler, 403, {'success': False, 'message': 'VIP 分组仅管理员可用'})
+        return
+
     requested_model = None
     vision = None
     web_ctx = ''
     custom_tools = frozenset()
     orig_path, orig_body = path, body
-    if disguise and body and method == 'POST' and \
-            path.split('?', 1)[0].startswith(_BUSINESS_JSON_PREFIXES):
-        inject = path.split('?', 1)[0].startswith(_REWRITE_PREFIXES)
-        path, body, requested_model, vision, web_ctx, custom_tools = rewrite_body(
-            path, body, inject=inject)
+    vip_strict = False
+    if disguise and body and method == 'POST' and bare_in.startswith(_BUSINESS_JSON_PREFIXES):
+        vip_strict = is_vip_strict_token(path, headers)
+        if vip_strict:
+            path, body, requested_model = _prepare_vip_direct_request(path, body)
+            log.info('vip strict 1:1 passthrough: %s %s (model=%s)', method, bare_in, requested_model)
+        else:
+            inject = bare_in.startswith(_REWRITE_PREFIXES)
+            path, body, requested_model, vision, web_ctx, custom_tools = rewrite_body(
+                path, body, inject=inject)
 
     # ── 对话记录：LLM 请求（客户端原始体 = 真实 Codex 对话，含 tool 调用）──
     # rc.35 使用日志 content 字段恒空，这里在网关层落盘真实对话供回看。
@@ -1388,6 +1558,7 @@ def forward(handler, method, path, body, headers, disguise):
             return
 
     filter_models = bare_path in _MODEL_LISTING_PATHS
+    filter_groups = method == 'GET' and bare_path in _USER_GROUP_LIST_PATHS
     # /api/status：钉死 server_address 为本端对外域名（CC Switch 等导入入口的官网/端点来源）
     status_pin = method == 'GET' and bare_path == '/api/status'
     # 数据看板/使用日志：隐藏非假名模型（回落链/管理员直调产生的真名对客户不可见）
@@ -1404,16 +1575,19 @@ def forward(handler, method, path, body, headers, disguise):
 
     fwd_headers = {k: v for k, v in headers.items()
                    if k.lower() not in ('host', 'content-length', 'connection', 'transfer-encoding')}
-    if filter_models or role_check or html_inject or status_pin or disguise \
+    if filter_models or filter_groups or role_check or html_inject or status_pin or disguise \
             or dash_filter or log_mask:
         # 过滤/检查/注入/钉值/恢复模型名 需要明文：去掉 Accept-Encoding 让上游别 gzip
         fwd_headers.pop('Accept-Encoding', None)
         fwd_headers.pop('accept-encoding', None)
 
     req_has_tools = _body_has_tools(orig_body) if (disguise and orig_body) else False
-    candidates = policy.route_candidates(requested_model, req_has_tools) \
-        if (disguise and method == 'POST' and requested_model) else []
-    route_plan = candidates if candidates else [('default', None)]
+    if vip_strict:
+        candidates = []
+    else:
+        candidates = policy.route_candidates(requested_model, req_has_tools) \
+            if (disguise and method == 'POST' and requested_model) else []
+    route_plan = candidates if candidates else [('vip_direct' if vip_strict else 'default', None)]
 
     conn = None
     resp = None
@@ -1514,7 +1688,7 @@ def forward(handler, method, path, body, headers, disguise):
     log.info('%s %s -> %s', method, path, resp.status)
     is_sse = 'text/event-stream' in (resp.getheader('Content-Type') or '')
     skip = ('connection', 'transfer-encoding', 'content-length', 'keep-alive')
-    if filter_models or html_inject or status_pin or disguise or dash_filter or log_mask:
+    if filter_models or filter_groups or html_inject or status_pin or disguise or dash_filter or log_mask:
         skip = skip + ('content-encoding',)
     handler.send_response(resp.status)
     for k, v in resp.getheaders():
@@ -1533,12 +1707,18 @@ def forward(handler, method, path, body, headers, disguise):
             conn.close()
             return
         # chat/游乐场：纯聊天才剥思考链 + tool XML；
-        # 带 tools 的自配 /v1/chat/completions 与 Codex(/v1/responses) 保留结构化 tools
-        is_chat = bare_path.startswith(('/v1/chat/completions', '/pg/')) and not req_has_tools
-        is_resp = bare_path.startswith('/v1/responses') or req_has_tools
-        strip_r = disguise and is_chat
-        scrub_t = disguise and (is_chat or is_resp)
-        wa = web_answer if (is_chat or is_resp) else None
+        # 带 tools 的自配 /v1/chat/completions 与 Codex(/v1/responses) 保留结构化 tools；
+        # VIP 1:1 透传不做思考链/tool 清洗，只恢复响应里的 model 字段名
+        if vip_strict:
+            strip_r = False
+            scrub_t = False
+            wa = None
+        else:
+            is_chat = bare_path.startswith(('/v1/chat/completions', '/pg/')) and not req_has_tools
+            is_resp = bare_path.startswith('/v1/responses') or req_has_tools
+            strip_r = disguise and is_chat
+            scrub_t = disguise and (is_chat or is_resp)
+            wa = web_answer if (is_chat or is_resp) else None
         stream_sse(handler, resp,
                    restore_model=requested_model if disguise else None,
                    strip_reasoning=strip_r,
@@ -1554,6 +1734,8 @@ def forward(handler, method, path, body, headers, disguise):
             data = resp.read()
         if filter_models:
             data = filter_model_listing(bare_path, data)
+        elif filter_groups:
+            data = filter_user_groups(data)
         elif status_pin:
             data = pin_server_address(data, config.USER_PUBLIC_ORIGIN)
         elif dash_filter:
@@ -1561,11 +1743,16 @@ def forward(handler, method, path, body, headers, disguise):
         elif log_mask:
             data = mask_log_models(data)
         elif requested_model:
-            is_chat = bare_path.startswith(('/v1/chat/completions', '/pg/')) and not bridge and not req_has_tools
-            is_resp = bare_path.startswith('/v1/responses') or bridge or req_has_tools
-            strip_r = is_chat
-            scrub_t = is_chat or is_resp
-            wa = web_answer if (is_chat or is_resp) else None
+            if vip_strict:
+                strip_r = False
+                scrub_t = False
+                wa = None
+            else:
+                is_chat = bare_path.startswith(('/v1/chat/completions', '/pg/')) and not bridge and not req_has_tools
+                is_resp = bare_path.startswith('/v1/responses') or bridge or req_has_tools
+                strip_r = is_chat
+                scrub_t = is_chat or is_resp
+                wa = web_answer if (is_chat or is_resp) else None
             data = restore_model_json(data, requested_model,
                                       strip_reasoning=strip_r, scrub_tools=scrub_t,
                                       web_answer=wa)

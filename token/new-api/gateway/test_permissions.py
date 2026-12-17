@@ -723,6 +723,49 @@ finally:
     except OSError:
         pass
 
+# ── 流式/非流式换行保留与 VIP 隔离测试 ──────────────────────────────────
+_sse_chunks = [
+    rb'data: {"id":"c1","model":"gpt-6.3-astra","choices":[{"index":0,"delta":{"content":"\n\n"}}]}',
+    rb'data: {"id":"c1","model":"gpt-6.3-astra","choices":[{"index":0,"delta":{"content":"\n- "}}]}',
+    rb'data: {"id":"c1","model":"gpt-6.3-astra","choices":[{"index":0,"delta":{"content":"GPT-6.3"}}]}',
+    rb'data: {"id":"c1","model":"gpt-6.3-astra","choices":[{"index":0,"delta":{"content":" Astra"}}]}',
+    rb'data: {"id":"c1","model":"gpt-6.3-astra","choices":[{"index":0,"delta":{"content":"\n\n---\n\n"}}]}',
+    rb'data: {"id":"c1","model":"gpt-6.3-astra","choices":[{"index":0,"delta":{"content":"    indented_code()"}}]}',
+]
+_rebuilt = []
+for _line in _sse_chunks:
+    _out = us._scrub_sse_line(_line, restore_model='gpt-6.3-astra', strip_reasoning=False, scrub_tools=True)
+    _obj = _json.loads(_out[5:].strip())
+    _rebuilt.append(_obj['choices'][0]['delta']['content'])
+check('style', '流式 SSE 完整保留所有换行、列表空格、英文空格与缩进',
+      ''.join(_rebuilt), '\n\n\n- GPT-6.3 Astra\n\n---\n\n    indented_code()')
+check('style', '流式 SSE 仍精准剥除 tool_call 标记且不吞空白',
+      us.scrub_tool_markup('  <tool_call>foo</tool_call>\n', streaming=True), '  \n')
+check('style', '非流式 Markdown 正常回复原样保留换行与缩进',
+      us.scrub_tool_markup('**国内**\n- 要闻1\n\n---\n    code()\n'), '**国内**\n- 要闻1\n\n---\n    code()\n')
+
+# VIP 权限锁定与严格 1:1 识别
+check('vip', '用户端拦截 POST /api/token 选 vip',
+      us.token_mutation_blocks_vip('POST', '/api/token/', b'{"name":"x","group":"vip"}'), True)
+check('vip', '用户端拦截 PUT /api/token 改 test',
+      us.token_mutation_blocks_vip('PUT', '/api/token', b'{"id":1,"group":"test"}'), True)
+check('vip', '用户端放行默认分组建令牌',
+      us.token_mutation_blocks_vip('POST', '/api/token/', b'{"name":"x","group":"default"}'), False)
+_grp_out = _json.loads(us.filter_user_groups(
+    '{"success":true,"data":{"default":"默认分组","vip":"vip分组","test":"test分组"}}'.encode('utf-8')))
+check('vip', '用户端分组列表剥离 vip 与 test', sorted(_grp_out['data'].keys()), ['default'])
+check('vip', '严格 1:1 模型清单判定为 VIP 令牌',
+      us._is_vip_model_limits({'gpt-6.3-astra': True, 'claude-opus-5-5': True}), True)
+check('vip', '含 -chat/-ag 模型清单判定为普通 default 令牌',
+      us._is_vip_model_limits({'gpt-6.3-astra': True, 'gpt-6.3-astra-chat': True}), False)
+_vp, _vb, _vm = us._prepare_vip_direct_request(
+    '/v1/responses', b'{"model":"gpt-6.3-astra","input":"hi"}')
+check('vip', 'VIP 透传保留 /v1/responses 与原模型名', (_vp, _vm), ('/v1/responses', 'gpt-6.3-astra'))
+_vp2, _vb2, _vm2 = us._prepare_vip_direct_request(
+    '/v1/chat/completions', b'{"model":"claude-opus-5.5","messages":[]}')
+check('vip', 'VIP 透传仅做点号归一不加 -ag/-chat', (_vm2, _json.loads(_vb2)['model']),
+      ('claude-opus-5-5', 'claude-opus-5-5'))
+
 # ── 结果 ─────────────────────────────────────────────────────────────
 total = len(FAIL)
 if FAIL:
