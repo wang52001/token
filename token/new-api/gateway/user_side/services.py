@@ -1448,8 +1448,8 @@ def is_vip_strict_token(path, headers):
     is_vip = False
     conn = None
     try:
-        conn = http.client.HTTPConnection(config.UPSTREAM_HOST, config.UPSTREAM_PORT, timeout=2.0)
-        conn.request('GET', '/api/usage/token', headers={'Authorization': f'Bearer {key}'})
+        conn = http.client.HTTPConnection(config.UPSTREAM_HOST, config.UPSTREAM_PORT, timeout=5.0)
+        conn.request('GET', '/api/usage/token/', headers={'Authorization': f'Bearer {key}'})
         resp = conn.getresponse()
         raw = resp.read()
         if resp.status == 200:
